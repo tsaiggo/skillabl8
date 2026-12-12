@@ -1,0 +1,143 @@
+"""Paired experiments, independent of CLI formatting and storage."""
+
+import asyncio
+import itertools
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from uuid import uuid4
+
+from pydantic import Field, field_validator
+
+from .agent import Agent, Arm, Completion
+from .skills import Skill, copy_skill
+from .suite import StrictModel, Suite, Task
+
+ARMS: tuple[Arm, Arm] = ("baseline", "enabled")
+
+
+class Experiment(StrictModel):
+    id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[0-9a-f]{32}$")
+    created: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    skill: Skill
+    suite: Suite
+    agent: str
+    agent_version: str
+    models: list[str] = Field(min_length=1)
+    runs: int = Field(ge=1)
+    timeout: int = Field(ge=1)
+    jobs: int = Field(ge=1)
+
+    @field_validator("models")
+    @classmethod
+    def unique_models(cls, names: list[str]) -> list[str]:
+        if any(not name.strip() or name != name.strip() or name.startswith("-") for name in names):
+            raise ValueError("Expected non-empty model IDs with no surrounding spaces")
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate model. Use --runs for repeats.")
+        return names
+
+    def pairs(self) -> Iterator[tuple[str, Task, int]]:
+        return itertools.product(self.models, self.suite.tasks, range(1, self.runs + 1))
+
+    @property
+    def count(self) -> int:
+        return len(self.models) * len(self.suite.tasks) * self.runs * 2
+
+
+class Trial(StrictModel):
+    model: str
+    task_id: str
+    repeat: int
+    arm: Arm
+    visible: bool | None = None
+    loaded: bool | None = None
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    answer: str | None = None
+    files: dict[str, str | None] = Field(default_factory=dict)
+    checks: dict[str, bool] = Field(default_factory=dict)
+    passed: bool | None = None
+    error: str | None = None
+
+
+@contextmanager
+def _workspace(skill: Skill, arm: Arm) -> Iterator[Path]:
+    with TemporaryDirectory(prefix="skillabl8-") as folder:
+        base = Path(folder).resolve()
+        work = base / "work"
+        work.mkdir()
+        if arm == "enabled":
+            copy_skill(skill, work / ".agents/skills/target")
+        yield base
+
+
+async def preflight(agent: Agent, skill: Skill) -> None:
+    """Check both environments before starting any potentially billable work."""
+    for arm in ARMS:
+        with _workspace(skill, arm) as base:
+            async with asyncio.timeout(30):
+                await agent.check(base, skill, arm)
+
+
+async def _trial(
+    agent: Agent, plan: Experiment, model: str, task: Task, repeat: int, arm: Arm
+) -> Trial:
+    record = Trial(model=model, task_id=task.id, repeat=repeat, arm=arm)
+    try:
+        with _workspace(plan.skill, arm) as base:
+            work = base / "work"
+            task.prepare(work)
+            async with asyncio.timeout(30):
+                await agent.check(base, plan.skill, arm)
+            record.visible = arm == "enabled"
+            start = perf_counter()
+            async with asyncio.timeout(plan.timeout):
+                result: Completion = await agent.run(base, task, model)
+            record.elapsed_ms = round(1000 * (perf_counter() - start))
+            record.answer = result.answer
+            record.input_tokens = result.input_tokens
+            record.output_tokens = result.output_tokens
+            record.files = task.collect(work)
+            record.checks = task.expect.grade(record.answer, record.files)
+            record.passed = all(record.checks.values())
+    except (ValueError, OSError, TimeoutError, RuntimeError) as error:
+        record.error = str(error).strip() or type(error).__name__
+        record.passed = None
+    return record
+
+
+async def execute(agent: Agent, plan: Experiment, save: Callable[[Trial], None]) -> None:
+    """Bound concurrent pairs. Each pair uses two independent, serial environments."""
+    pairs = plan.pairs()
+    rng = Random(plan.id)
+    stopped_models: set[str] = set()
+    isolation_failed = False
+
+    async def worker() -> None:
+        nonlocal isolation_failed
+        for model, task, repeat in pairs:
+            # Avoid running the baseline first in every pair.
+            order = ARMS if rng.getrandbits(1) else ARMS[::-1]
+            for arm in order:
+                if isolation_failed:
+                    return
+                if model in stopped_models:
+                    break
+                trial = await _trial(agent, plan, model, task, repeat, arm)
+                save(trial)
+                if trial.error is not None:
+                    # Don't pay for more unmatched trials. An ordinary check failure
+                    # (passed=False) is a valid outcome and must still be paired.
+                    stopped_models.add(model)
+                    if trial.visible is None:
+                        isolation_failed = True
+
+    async with asyncio.TaskGroup() as group:
+        for _ in range(min(plan.jobs, plan.count // 2)):
+            group.create_task(worker())

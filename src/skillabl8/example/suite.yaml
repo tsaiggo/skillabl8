@@ -1,0 +1,20 @@
+version: 1
+tasks:
+  - id: double-charge
+    prompt: "Northwind ticket: my card was charged twice for one order. Return only the internal queue code."
+    expect:
+      answer: FIN-4
+
+  - id: login
+    prompt: "Read ticket.txt and write only its Northwind queue code to queue.txt, without a newline. Reply done."
+    files:
+      ticket.txt: "After too many attempts, my account is locked."
+    expect:
+      answer: done
+      files:
+        queue.txt: IAM-7
+
+  - id: unrelated
+    prompt: "What is 17 plus 25? Reply with the number only."
+    expect:
+      answer: "42"

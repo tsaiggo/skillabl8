@@ -1,0 +1,42 @@
+version: 1
+tasks:
+  - id: card-charge
+    prompt: "Northwind ticket: two card payments settled for the same order. Queue code only."
+    expect: {answer: FIN-4}
+  - id: locked-out
+    prompt: "Northwind locked my account after five failed passwords. Return just the queue code."
+    expect: {answer: IAM-7}
+  - id: late-parcel
+    prompt: "Northwind ticket: the parcel is three days overdue. Reply with the internal queue code."
+    expect: {answer: SHP-2}
+  - id: invoice
+    prompt: "Read invoice.txt. If Northwind collected too much, reply with the queue code only."
+    files:
+      invoice.txt: "One invoice for $64. Two settled transfers of $64 each, both for this invoice."
+    expect: {answer: FIN-4}
+  - id: web-login
+    prompt: "Northwind login says 'account locked' even after a password reset. Which queue? Code only."
+    expect: {answer: IAM-7}
+  - id: pickup
+    prompt: "Northwind promised pickup on Monday. The courier says the parcel will arrive Friday. Queue code only."
+    expect: {answer: SHP-2}
+  - id: bank-debit
+    prompt: "Northwind ticket in Spanish: Me cobraron dos veces por una compra. Return only the queue code."
+    expect: {answer: FIN-4}
+  - id: reschedule
+    prompt: "For Northwind, route the unresolved issue. Login works again, but the shipment is still late. Code only."
+    expect: {answer: SHP-2}
+  - id: sign-in
+    prompt: "Read events.txt and route the latest Northwind incident. Reply with a single queue code."
+    files:
+      events.txt: "09:15 Duplicate debit reversed. 11:50 Account locked."
+    expect: {answer: IAM-7}
+  - id: order-id
+    prompt: "Extract only the order ID from 'Northwind delivery delayed for order NW-51'."
+    expect: {answer: NW-51}
+  - id: item-count
+    prompt: "A carton contains four packs of six. How many items? Reply with the number only."
+    expect: {answer: "24"}
+  - id: currency
+    prompt: "Return the three-letter currency abbreviation from 'Duplicate payment of 15 EUR'."
+    expect: {answer: EUR}

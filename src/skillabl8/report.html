@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SkillAbl8 · Experiment report</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground, light-dark(#15242b,#e4eff3));
+  --sub: var(--muted-foreground, light-dark(#546875,#a1b4c2));
+  --line: var(--border, light-dark(#d6dfe2,#37454f));
+  --paper: var(--background, light-dark(#fff,#141c22));
+  --soft: var(--secondary, light-dark(#eff3f5,#22303a));
+  --positive: var(--success, light-dark(#008963,#43dfb2));
+  --negative: var(--destructive, light-dark(#db4b35,#ff846d));
+  --neutral: color-mix(in srgb, var(--sub) 58%, var(--line));
+  --attention: var(--warning, light-dark(#b96d08,#f7b554));
+  --mono: var(--font-mono, "SFMono-Regular",Consolas,"Liberation Mono",monospace);
+}
+* { box-sizing:border-box }
+body { margin:0 auto; max-width:1040px; color:var(--ink); font:14px/1.45 var(--font-sans,"Avenir Next","Segoe UI",sans-serif); font-variant-numeric:tabular-nums }
+@media(min-width:800px){ body { width:92% } }
+body, button { -webkit-font-smoothing:antialiased }
+button,select { font:inherit; color:inherit; cursor:pointer }
+button { border:0; padding:0; background:none }
+button:focus-visible,select:focus-visible,summary:focus-visible { outline:2px solid var(--ink); outline-offset:2px }
+[hidden] { display:none!important }
+h1,h2,p,dl,dd { margin:0 }
+header,.row,.brand,.filters,.mark,.key,.control { display:flex; align-items:center; gap:10px }
+header,.row { justify-content:space-between; flex-wrap:wrap }
+header { padding:18px 0 13px; border-bottom:1px solid var(--line) }
+.brand { font-size:17px; letter-spacing:-.7px; font-weight:750; gap:8px }
+.mark { align-items:flex-end; height:19px; gap:2px }
+.mark i { display:block; width:5px; height:100%; background:var(--positive) }
+.mark i:first-child { height:36% }
+.mark i:nth-child(2) { height:68% }
+small,.meta,.axis,.key,.note,summary,dt { font-size:12px; color:var(--sub) }
+.tag { font:600 10px/1.5 var(--mono); text-transform:uppercase; letter-spacing:.7px; padding:3px 7px; border-radius:4px; background:var(--soft) }
+.demo { color:color-mix(in srgb,var(--attention) 70%,var(--ink)); background:color-mix(in srgb,var(--attention) 12%,transparent) }
+.title { padding:20px 0 22px; align-items:baseline }
+h1 { font-size:clamp(25px,4vw,36px); font-weight:650; line-height:1.18; letter-spacing:-1.35px; overflow-wrap:anywhere }
+h2 { font-size:16px; font-weight:650; letter-spacing:-.35px; overflow-wrap:anywhere }
+.stat,.value,td,dd { font:500 12px/1.5 var(--mono); font-variant-numeric:tabular-nums }
+.stat { color:var(--sub) }
+.filters { flex-wrap:wrap; gap:2px; padding:3px; background:var(--soft); border-radius:8px }
+.filters button,select { font-weight:550; font-size:12px; line-height:1.5; border-radius:6px; padding:4px 10px; color:var(--sub) }
+.filters button:hover { color:var(--ink) }
+.filters [aria-pressed=true] { color:var(--ink); background:var(--paper); box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 12%,transparent) }
+.key { gap:15px; margin:12px 0 8px }
+.key span { display:flex; align-items:center; gap:6px }
+.key i,.dot { border:2px solid currentColor; border-radius:50%; width:10px; height:10px; display:inline-block }
+.key span:nth-child(2) i,.filled { background:currentColor }
+.plot { --name:20%; --nums:144px; --change:90px }
+.plotrow { display:grid; grid-template-columns:var(--name) minmax(0,1fr) var(--nums) var(--change); align-items:center; padding:0 12px; column-gap:16px; width:100%; text-align:left; min-height:50px; border-radius:7px; transition:background .16s ease }
+.plotrow[aria-pressed=true] { background:var(--soft); box-shadow:inset 3px 0 var(--ink) }
+.plotrow:hover { background:color-mix(in srgb,var(--soft) 72%,var(--line)) }
+.plotrow b { overflow-wrap:anywhere; font-size:13px }
+.plotrow .value { text-align:right; overflow-wrap:anywhere }
+.axis { min-height:27px; font:11px var(--mono) }
+.axis span:nth-last-child(-n+2) { text-align:right }
+.ticks { display:flex; justify-content:space-between; position:relative; height:15px }
+.ticks span { position:absolute; transform:translateX(-50%) }
+.track { position:relative; min-height:50px; height:100%; background:linear-gradient(90deg,var(--line) 1px,transparent 1px) left / 25% 100%; border-right:1px solid var(--line) }
+.track:before { content:""; position:absolute; inset:50% 0 auto; height:1px; background:var(--line) }
+.range,.dot { position:absolute; top:50%; transform:translate(-50%,-50%); color:var(--accent-color) }
+.range { height:6px; background:currentColor; border-radius:4px; transform:translateY(-50%) }
+.dot { background:var(--paper); width:12px; height:12px }
+.dot.filled { background:currentColor }
+.dot.equal { outline:1px solid currentColor; outline-offset:3px; width:8px; height:8px }
+.up { --accent-color:var(--positive) }
+.down { --accent-color:var(--negative) }
+.flat { --accent-color:var(--neutral) }
+.missing { --accent-color:var(--attention) }
+.change,.verdict,.tile { color:color-mix(in srgb,var(--accent-color) 72%,var(--ink)) }
+.change { font-size:13px; font-weight:700 }
+.note { margin-top:7px }
+#focus { margin:22px 0; padding:17px 0; border-block:1px solid var(--line) }
+#focus .row { row-gap:6px }
+.verdict { background:color-mix(in srgb,var(--accent-color) 13%,transparent); border-radius:5px }
+.metrics { display:grid; grid-template-columns:minmax(204px, 4fr) minmax(310px,6fr); gap:5%; margin:16px 0 }
+.breakdown { display:flex; align-items:center; gap:clamp(12px,3vw,32px) }
+.ring { position:relative; width:106px; height:106px; flex:none; display:grid; place-content:center; text-align:center }
+.ring svg { position:absolute; inset:0; width:100%; transform:rotate(-90deg) }
+.ring strong { font-size:27px; line-height:1.1; letter-spacing:-1px }
+#legend { flex:1 }
+#legend div { font-size:12px; margin:6px 0; display:flex; gap:7px; align-items:center }
+#legend div:before { content:""; background:var(--accent-color); border-radius:2px; width:9px; height:9px }
+#legend b { margin-left:auto; font:600 13px var(--mono) }
+table { width:100%; border-spacing:0; text-align:right }
+th { font-size:11px; font-weight:500; color:var(--sub) }
+th:first-child,td:first-child { text-align:left }
+#costs th,#costs td { padding:5px 0 5px 6px }
+#costs tr+tr td { border-top:1px solid var(--line) }
+#costs td:first-child { font-family:inherit }
+#costs { align-self:center }
+.control { flex-wrap:wrap; gap:7px; font-size:12px }
+select { background:var(--paper); border:1px solid var(--line); color:var(--ink); padding:6px 8px }
+.scroll { overflow-x:auto; padding:6px 0 8px }
+#matrix { border-spacing:3px; table-layout:fixed }
+#matrix th:first-child { width:24% }
+#matrix th { padding:5px 4px; overflow-wrap:anywhere }
+#matrix td:first-child { overflow-wrap:anywhere; padding-right:6px; color:var(--ink) }
+#matrix th:not(:first-child),.tile { text-align:center }
+#matrix button { overflow-wrap:anywhere; font-weight:600; padding:3px 6px; font-size:12px }
+#matrix [aria-pressed=true] { color:var(--ink); box-shadow:0 2px var(--ink) }
+.tile { border-radius:4px; padding:6px 3px; background:color-mix(in srgb, var(--accent-color) var(--tint),transparent); font-weight:600 }
+.tile.flat { color:var(--sub) }
+#matrix tr:hover td { box-shadow:inset 0 0 0 1px var(--neutral) }
+#empty { text-align:center; margin:12px }
+details { border-top:1px solid var(--line); margin:12px 0; padding:14px 0; font-size:12px }
+summary { cursor:pointer }
+details p { margin:12px 0 }
+dd { overflow-wrap:anywhere }
+dt { margin-top:8px }
+@media(max-width:720px) {
+  .plot { --name:18%; --nums:126px; --change:80px }
+  .plotrow { column-gap:11px; padding:0 9px }
+  .metrics { gap:3% }
+}
+@media(max-width:600px) {
+  .metrics { grid-template-columns:1fr; gap:20px }
+  .breakdown { max-width:320px; width:100%; justify-self:center; gap:32px }
+  .title { display:block; padding:16px 0 }
+  .title .stat { margin-top:6px }
+  .plotrow { grid-template-columns:minmax(0,1fr) auto auto; grid-template-rows:auto 30px; padding:9px 10px 4px; column-gap:6px }
+  .plotrow .value { font-size:11px }
+  .plotrow b { font-size:12px }
+  .track { grid-row:2; grid-column:1/-1; min-height:30px; margin:0 6px }
+  .axis { display:none }
+  .key { margin-bottom:12px }
+  .control { gap:6px }
+  .filters button { padding:4px 7px }
+  #matrix th:first-child { width:28% }
+  #matrix td,#matrix button { font-size:11px }
+  .tile { padding:6px 1px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .changed .range { animation:extend .26s ease-out }
+  @keyframes extend { from {scale:0 1} to {scale:1 1} }
+}
+@media print { .filters,select {display:none} .scroll {overflow:visible} body {print-color-adjust:exact} }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><span aria-hidden="true" class="mark"><i></i><i></i><i></i></span>SkillAbl8</div>
+    <div class="row"><span class="tag demo" id="demo" hidden>Demo · synthetic</span><span id="stamp" class="meta"></span></div>
+  </header>
+  <div class="row title"><h1 id="name"></h1><div class="stat" id="totals"></div></div>
+  <section aria-label="Model comparison">
+    <div class="row"><h2>Model comparison</h2><div class="filters" id="metrics" role="group" aria-label="Chart metric"></div></div>
+    <div class="key"><span><i></i>Baseline</span><span><i></i>Skill enabled</span></div>
+    <div id="plot" class="plot"></div>
+    <p class="note" id="plotNote"></p>
+  </section>
+  <section id="focus" aria-label="Selected model" aria-live="polite">
+    <div class="row">
+      <div class="row"><h2 id="selected"></h2><span class="tag verdict" id="verdict"></span></div>
+      <span class="stat" id="evidence"></span>
+    </div>
+    <div class="metrics">
+      <div class="breakdown">
+        <div class="ring"><svg viewBox="0 0 100 100" aria-hidden="true" id="ring"></svg><strong id="tasks"></strong><small>tasks</small></div>
+        <div id="legend"></div>
+      </div>
+      <table id="costs" aria-label="Average resource usage">
+        <thead><tr><th>Per trial</th><th>Baseline</th><th>Enabled</th><th>Change</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="reason" class="note"></p>
+  </section>
+  <section aria-label="Task matrix">
+    <div class="row">
+      <h2>Task matrix</h2>
+      <div class="control">
+        <div class="filters" id="cells" role="group" aria-label="Task values"></div>
+        <select id="filter" aria-label="Filter tasks by outcome on the selected model">
+          <option value="all">All tasks</option><option value="up">Improved</option>
+          <option value="down">Regressed</option><option value="flat">Tied</option>
+          <option value="missing">Incomplete</option>
+        </select>
+      </div>
+    </div>
+    <p class="note" id="context"></p>
+    <div class="scroll">
+      <table id="matrix" aria-label="Pass rate by task and model"><thead></thead><tbody></tbody></table>
+      <p class="note" id="empty" hidden>No matching tasks. Choose a different filter or model.</p>
+    </div>
+  </section>
+  <details>
+    <summary>Method and run details</summary>
+    <p>Each task has equal weight. Pass rates use complete pairs only. A positive change means more passes with the skill. Changes are in percentage points (pp). A dash marks missing measurements or an undefined relative change. An asterisk marks an incomplete task.</p>
+    <p>The verdict uses a two-sided exact sign test on task directions, excluding ties. A directional result requires p &lt; 0.05, complete pairs and agreement with the mean change. The test measures availability of a skill. Actual invocation is unverified.</p>
+    <dl id="run"></dl>
+  </details>
+</main>
+<script id="data" type="application/json">/*SKILLABL8_DATA*/</script>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const report = JSON.parse(get("data").textContent);
+const models = report.models;
+const fields = {
+  rate: "Pass rate", elapsed_ms: "Time", input_tokens: "Tokens in", output_tokens: "Tokens out"
+};
+const outcomes = {up: "Improved", down: "Regressed", flat: "Tied", missing: "Unscored"};
+let selected = models[0], metric = "rate", cells = "delta";
+
+function element(tag, text, css) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (css) node.className = css;
+  return node;
+}
+function controls(id, options, current, change) {
+  for (const [key, label] of Object.entries(options)) {
+    const button = element("button", label);
+    button.setAttribute("aria-pressed", key === current);
+    button.addEventListener("click", () => {
+      for (const item of get(id).children) item.setAttribute("aria-pressed", item === button);
+      change(key);
+    });
+    get(id).append(button);
+  }
+}
+function value(x, key) {
+  if (x == null) return "—";
+  if (key === "rate") return (x * 100).toFixed(1) + "%";
+  const formatted = x.toLocaleString("en-US", {maximumFractionDigits: 2});
+  return formatted + (key === "elapsed_ms" ? " ms" : "");
+}
+function signed(x, unit) {
+  if (x == null) return "—";
+  if (x === 0) return "0" + unit;
+  const n = Math.abs(x);
+  return (x > 0 ? "+" : "−") + (n < 0.05 ? "<0.1" : n.toFixed(1)) + unit;
+}
+function tone(x) {
+  return x == null ? "missing" : x > 0 ? "up" : x < 0 ? "down" : "flat";
+}
+function measure(model, field) {
+  const summary = report.summaries[model];
+  const {baseline, enabled} = report.metrics[model];
+  if (field === "rate") {
+    const {baseline_rate: a, enabled_rate: b, delta} = summary;
+    return {a, b, color: tone(delta), diff: signed(delta == null ? null : delta * 100, " pp")};
+  }
+  const a = baseline[field], b = enabled[field];
+  const known = a != null && b != null;
+  const percent = known && a > 0 ? 100 * (b - a) / a : null;
+  return {a, b, color: known ? tone(a - b) : "missing", diff: signed(percent, "%")};
+}
+
+const chartRows = new Map();
+const axis = element("div", null, "plotrow axis");
+const ticks = element("span", null, "ticks");
+axis.append(element("span", "Model"), ticks, element("span", "Baseline → Enabled"), element("span", "Change"));
+get("plot").append(axis);
+for (const model of models) {
+  const row = element("button", null, "plotrow");
+  row.addEventListener("click", () => selectModel(model));
+  get("plot").append(row);
+  chartRows.set(model, row);
+}
+function drawPlot() {
+  // One scale for all models, with rounded tick intervals for time and tokens.
+  const series = models.map(model => measure(model, metric));
+  const peak = Math.max(0, ...series.flatMap(d => [d.a ?? 0, d.b ?? 0]));
+  const step = peak ? 10 ** Math.floor(Math.log10(peak / 4)) / 2 : 1;
+  const max = metric === "rate" ? 1 : Math.ceil(peak / (step * 4)) * step * 4;
+  ticks.replaceChildren();
+  if (max > 0) {
+    for (let i = 0; i <= 4; i++) {
+      const t = element("span", metric === "rate" ? i * 25 + "%" :
+        Intl.NumberFormat("en-US", {notation:"compact", maximumFractionDigits:1}).format(i * max / 4));
+      t.style.left = i * 25 + "%";
+      ticks.append(t);
+    }
+  }
+  series.forEach(({a, b, color, diff}, index) => {
+    const model = models[index];
+    const row = chartRows.get(model);
+    const track = element("span", null, "track " + color);
+    track.setAttribute("aria-hidden", "true");
+    if (a != null && b != null) {
+      const x = max ? a / max * 100 : 0, y = max ? b / max * 100 : 0;
+      const range = element("i", null, "range");
+      range.style.left = Math.min(x, y) + "%";
+      range.style.width = Math.abs(x - y) + "%";
+      range.style.transformOrigin = x <= y ? "left" : "right";
+      const from = element("i", null, "dot");
+      const to = element("i", null, a === b ? "dot filled equal" : "dot filled");
+      from.style.left = x + "%";
+      to.style.left = y + "%";
+      track.append(range, from, to);
+    }
+    const before = value(a, metric), after = value(b, metric);
+    row.replaceChildren(element("b", model), track,
+      element("span", before + " → " + after, "value"), element("span", diff, "value change " + color));
+    row.setAttribute("aria-label", model + ", " + fields[metric] + ", baseline " + before +
+      ", enabled " + after + ", change " + diff);
+  });
+  const meaning = metric === "rate" ? "Higher is better. Change in percentage points." :
+    "Lower is better. Relative change from baseline.";
+  let hint = max ? meaning : "No positive measurement to plot.";
+  if (metric === "elapsed_ms" && report.agent === "demo") hint = "Local simulation time only. No model calls.";
+  get("plotNote").textContent = (models.length > 1 ? "Select a model to inspect its tasks. " : "") + hint;
+}
+
+function drawFocus() {
+  const s = report.summaries[selected];
+  get("selected").textContent = selected;
+  get("verdict").textContent = s.verdict;
+  get("verdict").className = "tag verdict " +
+    ({beneficial:"up", harmful:"down", inconclusive:"missing"})[s.verdict];
+  const p = s.p_value == null ? "—" : +s.p_value.toPrecision(6);
+  get("evidence").textContent = s.complete_pairs + " pairs" +
+    (s.incomplete_pairs ? " · " + s.incomplete_pairs + " incomplete" : "") + " · p = " + p;
+  get("reason").textContent = s.reason;
+  get("tasks").textContent = s.tasks;
+  const counts = {up:s.task_wins, down:s.task_losses, flat:s.task_ties,
+    missing:s.tasks - s.task_wins - s.task_losses - s.task_ties};
+  const ring = get("ring");
+  ring.replaceChildren();
+  get("legend").replaceChildren();
+  let offset = 0;
+  for (const [key, count] of Object.entries(counts)) {
+    if (key === "missing" && !count) continue;
+    const label = element("div", outcomes[key], key);
+    label.append(element("b", count));
+    get("legend").append(label);
+    if (!count) continue;
+    const arc = document.createElementNS(ring.namespaceURI, "circle");
+    const size = count * 100 / s.tasks;
+    const gap = count === s.tasks ? 0 : Math.min(size / 4, 0.85);
+    const attrs = {cx:50, cy:50, r:42, pathLength:100, fill:"none", class:key,
+      stroke:"var(--accent-color)", "stroke-width":12,
+      "stroke-dasharray":(size - gap) + " 100", "stroke-dashoffset":-offset};
+    for (const [attr, n] of Object.entries(attrs)) arc.setAttribute(attr, n);
+    ring.append(arc);
+    offset += size;
+  }
+  const costs = get("costs").tBodies[0];
+  costs.replaceChildren();
+  for (const key of ["elapsed_ms", "input_tokens", "output_tokens"]) {
+    const {a,b,color,diff} = measure(selected, key);
+    costs.insertRow().append(element("td", fields[key]), element("td", value(a,key)),
+      element("td", value(b,key)), element("td", diff, "change " + color));
+  }
+}
+
+const matrix = get("matrix");
+matrix.style.minWidth = (115 + models.length * 76) + "px";
+const columnButtons = new Map();
+const head = matrix.tHead.insertRow();
+head.append(element("th","Task"));
+for (const model of models) {
+  const th = element("th");
+  const button = element("button",model);
+  button.addEventListener("click", () => selectModel(model));
+  columnButtons.set(model, button);
+  th.append(button);
+  head.append(th);
+}
+function effect(task) {
+  return task.complete_pairs ? (task.enabled_passes - task.baseline_passes) * 100 / task.complete_pairs : null;
+}
+function drawMatrix() {
+  const filter = get("filter").value;
+  const tasks = report.summaries[selected].per_task;
+  const body = matrix.tBodies[0];
+  body.replaceChildren();
+  for (const [task, focus] of Object.entries(tasks)) {
+    if (filter === "missing" ? !focus.incomplete_pairs : filter !== "all" && filter !== tone(effect(focus))) continue;
+    const row = body.insertRow();
+    row.append(element("td", task));
+    for (const model of models) {
+      const t = report.summaries[model].per_task[task];
+      const delta = effect(t);
+      const counts = t.complete_pairs ? t.baseline_passes + "/" + t.complete_pairs + " → " +
+        t.enabled_passes + "/" + t.complete_pairs : "—";
+      const label = cells === "delta" ? signed(delta,"") : counts;
+      const tile = element("td",label + (t.incomplete_pairs ? "*" : ""), "tile " + tone(delta));
+      tile.style.setProperty("--tint", (delta == null ? 11 : 8 + Math.abs(delta) * 0.24) + "%");
+      tile.title = model + " · " + task + " · " + counts + " · " + signed(delta," pp") +
+        (t.incomplete_pairs ? " · " + t.incomplete_pairs + " incomplete" : "");
+      row.append(tile);
+    }
+  }
+  get("empty").hidden = !!body.rows.length;
+  get("context").textContent = (filter === "all" ? "All tasks" : "Filtered by " + selected) +
+    " · " + (cells === "delta" ? "Pass rate change in pp" : "Baseline → enabled, passes / pairs") +
+    (report.status === "complete" ? "" : " · * Incomplete pairs");
+}
+function selectModel(model) {
+  selected = model;
+  for (const [id,row] of chartRows) {
+    row.setAttribute("aria-pressed", id === model);
+    columnButtons.get(id).setAttribute("aria-pressed", id === model);
+  }
+  drawFocus();
+  drawMatrix();
+}
+
+document.title = report.skill + " · SkillAbl8";
+get("demo").hidden = report.agent !== "demo";
+get("name").textContent = report.skill;
+get("stamp").textContent = report.created.slice(0,16).replace("T"," ") + " UTC";
+get("totals").textContent = models.length + (models.length === 1 ? " model" : " models") + " · " +
+  report.recorded + "/" + report.expected + " trials" + (report.status === "complete" ? "" : " · INCOMPLETE");
+for (const [label,text] of [["Run ID",report.id],["Agent",report.agent],["Skill SHA-256",report.skill_sha256],["Suite SHA-256",report.suite_sha256]]) {
+  get("run").append(element("dt",label),element("dd",text));
+}
+controls("metrics", fields, metric, key => {
+  get("plot").classList.add("changed");
+  metric = key;
+  drawPlot();
+});
+controls("cells", {delta:"Change",passes:"Passes"}, cells, key => { cells = key; drawMatrix(); });
+get("filter").addEventListener("change",drawMatrix);
+drawPlot();
+selectModel(selected);
+</script>
+</body>
+</html>
