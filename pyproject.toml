@@ -12,6 +12,11 @@ dependencies = [
     "typer>=0.16,<1",
 ]
 
+[project.urls]
+Repository = "https://github.com/tsaiggo/skillabl8"
+Issues = "https://github.com/tsaiggo/skillabl8/issues"
+Changelog = "https://github.com/tsaiggo/skillabl8/releases"
+
 [project.scripts]
 skillabl8 = "skillabl8.cli:app"
 

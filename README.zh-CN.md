@@ -12,7 +12,13 @@ SkillAbl8 是一个用配对消融实验评估本地 Skill 的 Python 命令行�
 
 ## 快速上手
 
-准备好 Python 3.12+ 和 uv。安装依赖后，示例可离线运行，无需 Codex 或 API 密钥。
+装有 uv 和 Git 时，可以直接从 GitHub 运行示例。示例使用 Python 3.12+，依赖安装后即可离线运行，无需 Codex 或 API 密钥。
+
+```sh
+uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare
+```
+
+要跟着下文完成全部步骤，请克隆仓库并用锁定的依赖运行同一个示例。
 
 ```sh
 git clone https://github.com/tsaiggo/skillabl8.git
@@ -207,6 +213,8 @@ SkillAbl8 默认以 `read-only` 沙箱模式启动 Codex，只有需要检查输
 本地原始记录以明文保存。摘要校验可以发现意外修改，无法防范同时改写数据库和原始记录的行为。分享 HTML 之前也请检查任务 ID 和各项名称是否包含敏感信息。
 
 ## 开发验证
+
+通过 GitHub Releases 发布到 PyPI 的步骤见[发布指南](RELEASING.md)。
 
 ```sh
 uv run ruff check src tests

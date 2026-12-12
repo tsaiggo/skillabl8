@@ -1,6 +1,6 @@
 # SkillAbl8
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](https://github.com/tsaiggo/skillabl8/blob/main/README.zh-CN.md)
 
 **Which agent skills are still worth keeping after a model upgrade?**
 
@@ -12,7 +12,13 @@ SkillAbl8 currently supports **Codex CLI**. You can test one skill across multip
 
 ## Quick start
 
-You'll need Python 3.12+ and uv. Once the dependencies are installed, the demo runs offline without Codex or an API key.
+Try the demo directly from GitHub with uv and Git. It uses Python 3.12+ and runs offline once the dependencies are installed. No Codex installation or API key is needed.
+
+```sh
+uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare
+```
+
+For the full walkthrough, clone the repository and run the same demo with the locked dependencies.
 
 ```sh
 git clone https://github.com/tsaiggo/skillabl8.git
@@ -21,7 +27,7 @@ uv sync --locked
 uv run skillabl8 demo --compare
 ```
 
-The demo tests a [ticket routing skill](src/skillabl8/example/ticket-code/SKILL.md) on three fictional models. Each model runs three pairs per task across [12 tasks](src/skillabl8/example/comparison.yaml), for 216 trials. Responses and token counts are simulated. Timings reflect the local simulation.
+The demo tests a [ticket routing skill](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/ticket-code/SKILL.md) on three fictional models. Each model runs three pairs per task across [12 tasks](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/comparison.yaml), for 216 trials. Responses and token counts are simulated. Timings reflect the local simulation.
 
 ```text
 DEMO  Synthetic data. No model called.
@@ -81,7 +87,7 @@ tasks:
       answer: "NW-51"
 ```
 
-Save this as `suite.yaml` or start from the [bundled suite](src/skillabl8/example/suite.yaml). SkillAbl8 accepts YAML and JSON. It grades results locally and keeps `expect` out of the prompt and task workspace. Each task needs at least one check, and every check must pass.
+Save this as `suite.yaml` or start from the [bundled suite](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/suite.yaml). SkillAbl8 accepts YAML and JSON. It grades results locally and keeps `expect` out of the prompt and task workspace. Each task needs at least one check, and every check must pass.
 
 | Field | Behavior |
 | --- | --- |
@@ -208,6 +214,8 @@ Local records are stored in plain text. Checksums help detect accidental edits. 
 
 ## Development
 
+See the [release guide](https://github.com/tsaiggo/skillabl8/blob/main/RELEASING.md) for the GitHub Releases and PyPI publishing workflow.
+
 ```sh
 uv run ruff check src tests
 uv run ruff format --check src tests
@@ -216,7 +224,7 @@ uv run pytest -q
 uv build
 ```
 
-On macOS with Codex CLI and `sandbox-exec` available, run the optional [integration test](tests/test_codex_local.py). It uses the real Codex client, a dummy key, and a local mock Responses service to verify requests, scoring, and storage.
+On macOS with Codex CLI and `sandbox-exec` available, run the optional [integration test](https://github.com/tsaiggo/skillabl8/blob/main/tests/test_codex_local.py). It uses the real Codex client, a dummy key, and a local mock Responses service to verify requests, scoring, and storage.
 
 ```sh
 SKILLABL8_TEST_CODEX=1 uv run pytest -q tests/test_codex_local.py
