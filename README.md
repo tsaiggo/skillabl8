@@ -12,20 +12,15 @@ SkillAbl8 currently supports **Codex CLI**. You can test one skill across multip
 
 ## Quick start
 
-Try the demo directly from GitHub with uv and Git. It uses Python 3.12+ and runs offline once the dependencies are installed. No Codex installation or API key is needed.
+Run the [PyPI release](https://pypi.org/project/skillabl8/) with uv. The demo uses Python 3.12+ and runs offline after setup. No Codex installation or API key is needed.
 
 ```sh
-uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare
+uvx skillabl8 demo --compare
 ```
 
-For the full walkthrough, clone the repository and run the same demo with the locked dependencies.
+To keep the CLI on your machine, run `uv tool install skillabl8`. Once uv’s tool directory is on your `PATH`, use `skillabl8` directly.
 
-```sh
-git clone https://github.com/tsaiggo/skillabl8.git
-cd skillabl8
-uv sync --locked
-uv run skillabl8 demo --compare
-```
+To try the latest code on GitHub, run `uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare`.
 
 The demo tests a [ticket routing skill](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/ticket-code/SKILL.md) on three fictional models. Each model runs three pairs per task across [12 tasks](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/comparison.yaml), for 216 trials. Responses and token counts are simulated. Timings reflect the local simulation.
 
@@ -44,8 +39,8 @@ The same skill raises the pass rate by 44.4 percentage points (pp) on `atlas-v1`
 **What about `atlas-v2`?** Its pass rate rises from 80.6% to 88.9%, but only four tasks improve. Five tie and three get worse. Average input tokens increase by 26.6%. The verdict is `inconclusive`. Let's look at one of the regressions.
 
 ```sh
-uv run skillabl8 report --details
-uv run skillabl8 report --html comparison.html
+uvx skillabl8 report --details
+uvx skillabl8 report --html comparison.html
 ```
 
 Open `comparison.html` in a browser. Select `atlas-v2`, filter the task matrix to **Regressed**, then switch to **Passes**. The `order-id` task drops from 3/3 to 2/3.
@@ -56,9 +51,12 @@ To see what went wrong, open the file listed under `Evidence` in the terminal. F
 
 ### 1. Choose a skill
 
-Run the examples from the repository root. To use SkillAbl8 in other projects, run `uv tool install .` here, make sure uv's tool directory is on your `PATH`, and omit `uv run` from the commands below.
+Run `uvx skillabl8 scan` in your project to find local skills. To follow the examples below with the bundled skill and task suite, clone the repository first.
 
 ```sh
+git clone https://github.com/tsaiggo/skillabl8.git
+cd skillabl8
+uv sync --locked
 uv run skillabl8 scan
 uv run skillabl8 scan src/skillabl8/example
 ```

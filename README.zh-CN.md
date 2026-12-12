@@ -12,20 +12,15 @@ SkillAbl8 是一个用配对消融实验评估本地 Skill 的 Python 命令行�
 
 ## 快速上手
 
-装有 uv 和 Git 时，可以直接从 GitHub 运行示例。示例使用 Python 3.12+，依赖安装后即可离线运行，无需 Codex 或 API 密钥。
+用 uv 直接运行 [PyPI 上的正式版](https://pypi.org/project/skillabl8/)。示例使用 Python 3.12+，依赖安装后即可离线运行，无需 Codex 或 API 密钥。
 
 ```sh
-uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare
+uvx skillabl8 demo --compare
 ```
 
-要跟着下文完成全部步骤，请克隆仓库并用锁定的依赖运行同一个示例。
+要长期使用，运行 `uv tool install skillabl8`。确保 uv 的工具目录在 `PATH` 中，就能直接使用 `skillabl8`。
 
-```sh
-git clone https://github.com/tsaiggo/skillabl8.git
-cd skillabl8
-uv sync --locked
-uv run skillabl8 demo --compare
-```
+要试用 GitHub 上的最新代码，可以运行 `uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare`。
 
 示例用同一个[工单分流 Skill](src/skillabl8/example/ticket-code/SKILL.md) 测试三个虚构模型。[题集](src/skillabl8/example/comparison.yaml) 共 12 题，每题重复 3 次配对测试，共 216 次执行。回答和 Token 用量均为模拟数据，耗时仅反映本机运行示例的时间。
 
@@ -44,8 +39,8 @@ atlas-mini   ──────████████████████�
 **那 `atlas-v2` 呢？** 它的通过率从 80.6% 提高到 88.9%，但 12 道题里只有 4 道改善，另有 5 道持平、3 道退步。平均输入 Token 还增加了 26.6%。报告给出的结论是 `inconclusive`（证据不足）。可以继续查是哪几道题退步了。
 
 ```sh
-uv run skillabl8 report --details
-uv run skillabl8 report --html comparison.html
+uvx skillabl8 report --details
+uvx skillabl8 report --html comparison.html
 ```
 
 在浏览器中打开离线报告 `comparison.html`，选中 `atlas-v2`，在任务矩阵里筛选 **Regressed**，切换到 **Passes**。你会看到 `order-id` 从 3/3 降到了 2/3。
@@ -56,9 +51,12 @@ uv run skillabl8 report --html comparison.html
 
 ### 1. 选一个 Skill
 
-下文的命令都在仓库根目录运行。如果想在其他项目中直接使用 `skillabl8`，可以先在这里执行 `uv tool install .`，确保 uv 的工具目录在 `PATH` 中，然后省略命令前的 `uv run`。
+在自己的项目里运行 `uvx skillabl8 scan` 即可查看本地 Skill。要使用下文的示例 Skill 和题集，请先克隆仓库。
 
 ```sh
+git clone https://github.com/tsaiggo/skillabl8.git
+cd skillabl8
+uv sync --locked
 uv run skillabl8 scan
 uv run skillabl8 scan src/skillabl8/example
 ```
