@@ -1,43 +1,108 @@
 # SkillAbl8
 
-模型升级后，哪些本地 Agent Skill 还值得保留？SkillAbl8 用同一个模型做两轮独立测试，一轮不提供任何 Skill，一轮只提供目标 Skill。你可以逐题比较通过率、耗时和 token 用量，再决定保留、调整或停用。
+**English** · [简体中文](README.zh-CN.md)
 
-当前版本为 Python CLI，支持 Codex。每次评测一个 Skill，可以同时指定多个模型。扫描和评测均不修改已安装的 Skill。
+**Which agent skills are still worth keeping after a model upgrade?**
 
-## 先跑一个离线示例
+SkillAbl8 is a Python CLI that tests a local skill on tasks you choose. For each task, it runs the same model twice in separate workspaces. The **baseline** has no skills available. The **enabled** run has only the skill you're testing. Compare pass rates, inspect regressions, and see how much time and how many tokens the skill adds or saves.
 
-项目使用 Python 3.12+ 和 uv，开发环境默认 3.13。在仓库根目录运行以下命令。
+SkillAbl8 currently supports **Codex CLI**. You can test one skill across multiple models in a single experiment. Your installed skills stay untouched.
+
+[Quick start](#quick-start) · [Test your own skill](#test-your-own-skill) · [Read the report](#read-the-report) · [Isolation and privacy](#isolation-and-privacy) · [Development](#development)
+
+## Quick start
+
+You'll need Python 3.12+ and uv. Once the dependencies are installed, the demo runs offline without Codex or an API key.
 
 ```sh
+git clone https://github.com/tsaiggo/skillabl8.git
+cd skillabl8
 uv sync --locked
-uv run skillabl8 demo
-uv run skillabl8 report --details
-uv run skillabl8 scan
+uv run skillabl8 demo --compare
 ```
 
-`demo` 用固定的模拟回答跑完三道题，涵盖文本、文件和一道无关任务。两组一共六次执行，共两胜一平。虽然通过率从 33.3% 上升到 100%，独立任务仍太少，结论是 `inconclusive`。这组数据只用来验证流程，运行时无需 Codex 或密钥。
+The demo tests a [ticket routing skill](src/skillabl8/example/ticket-code/SKILL.md) on three fictional models. Each model runs three pairs per task across [12 tasks](src/skillabl8/example/comparison.yaml), for 216 trials. Responses and token counts are simulated. Timings reflect the local simulation.
 
-## 比较多个模型
+```text
+DEMO  Synthetic data. No model called.
+
+Pass-rate change  ·  Enabled − baseline
+Model        -45                     0                     +45        Δ pp
+atlas-v1     ────────────────────────│████████████████████████    +44.4 pp
+atlas-v2     ────────────────────────│████────────────────────     +8.3 pp
+atlas-mini   ──────██████████████████│────────────────────────    -33.3 pp
+```
+
+The same skill raises the pass rate by 44.4 percentage points (pp) on `atlas-v1` and lowers it by 33.3 points on `atlas-mini`.
+
+**What about `atlas-v2`?** Its pass rate rises from 80.6% to 88.9%, but only four tasks improve. Five tie and three get worse. Average input tokens increase by 26.6%. The verdict is `inconclusive`. Let's look at one of the regressions.
 
 ```sh
-uv run skillabl8 demo --compare --html comparison.html
 uv run skillabl8 report --details
+uv run skillabl8 report --html comparison.html
 ```
 
-`--compare` 使用三个虚构模型，分别对 12 道题做三次配对测试。216 条执行记录经过正常的判分和存储流程。回答和 Token 用量均为模拟数据，耗时来自本机运行示例的时间。
+Open `comparison.html` in a browser. Select `atlas-v2`, filter the task matrix to **Regressed**, then switch to **Passes**. The `order-id` task drops from 3/3 to 2/3.
 
-终端总览用同一条零轴展示各模型的通过率变化。向右表示提升，向左表示退步，单位是百分点（pp）。`--details` 逐题显示两组的通过次数和变化方向。耗时与 Token 的相对变化以基线为分母，基线为零或数据缺失时显示 `—`。
+To see what went wrong, open the file listed under `Evidence` in the terminal. Find the third pair for `atlas-v2` on `order-id`. The task asked for an order ID. The baseline returned `NW-51`. With the skill available, the model returned the routing code `SHP-2` instead.
 
-在浏览器中直接打开 `comparison.html` 即可使用离线交互报告。点击模型行查看该模型的胜负分布和资源用量，切换上方指标比较各模型的耗时及 Token 用量。任务矩阵中选择 `Regressed` 可只看当前模型退步的题，切到 `Passes` 可对照每道题的原始通过次数。筛选不改变评分或统计结论。
+## Test your own skill
 
-## 用自己的 Skill
+### 1. Choose a skill
 
-1. 用 `scan` 查名称和路径。默认扫描当前目录到 Git 根目录沿途的 `.agents/skills` 和 `.codex/skills`，以及 `~/.agents/skills`、`$CODEX_HOME/skills`（默认 `~/.codex/skills`）。也可直接运行 `uv run skillabl8 scan ~/my-skills`。这份清单只覆盖扫描路径，Codex 插件缓存等其他位置可以手动指定。
-2. 选定一个 Skill。可用唯一名称、目录或 `SKILL.md` 路径。同名包请指定路径。指向同一个包的别名会去重。包内部含软链接、特殊文件或无效元数据时会跳过并告警。
-3. 根据自己的工作任务编写题集。用日常表达写提示词，放入明确的验收条件，也加入几道容易被该 Skill 干扰的相邻任务。请避免把同一道题改几个字后当成独立证据。
-4. 先做预检，再按需要运行真实评测。
+Run the examples from the repository root. To use SkillAbl8 in other projects, run `uv tool install .` here, make sure uv's tool directory is on your `PATH`, and omit `uv run` from the commands below.
 
-以下预检使用仓库自带的 [Skill](src/skillabl8/example/ticket-code/SKILL.md) 和 [题集](src/skillabl8/example/suite.yaml)，要求 PATH 中有 Codex CLI。
+```sh
+uv run skillabl8 scan
+uv run skillabl8 scan src/skillabl8/example
+```
+
+`scan` lists skill names, package fingerprints, and paths. By default it checks `.agents/skills` and `.codex/skills` from the current directory up to the Git root, plus `~/.agents/skills` and `$CODEX_HOME/skills` (usually `~/.codex/skills`).
+
+Pass a unique name, a directory, or a path to `SKILL.md` to `eval`. **Use a path for duplicate names or skills outside the default search locations.** Custom scan directories apply only to that invocation. The scanner deduplicates aliases to the same package and warns when it skips packages with invalid metadata, internal symlinks, or special files.
+
+### 2. Write a task suite
+
+Include both tasks where the skill should help and tasks where it might get in the way. Both examples below mention a late delivery. Only the first calls for a routing code.
+
+```yaml
+version: 1
+tasks:
+  - id: route-ticket
+    prompt: "A Northwind parcel is three days late. Return only the internal queue code."
+    expect:
+      answer: "SHP-2"
+
+  - id: order-id
+    prompt: "Extract the order ID from ticket.txt. Return only the ID."
+    files:
+      ticket.txt: "Northwind order NW-51 is three days late."
+    expect:
+      answer: "NW-51"
+```
+
+Save this as `suite.yaml` or start from the [bundled suite](src/skillabl8/example/suite.yaml). SkillAbl8 accepts YAML and JSON. It grades results locally and keeps `expect` out of the prompt and task workspace. Each task needs at least one check, and every check must pass.
+
+| Field | Behavior |
+| --- | --- |
+| `files` | Optional UTF-8 input files, identical in both workspaces |
+| `expect.answer` | Exact match after trimming both strings. Quote numeric answers such as `"42"` |
+| `expect.contains` | All listed substrings must appear in the answer, with matching case. Example `["done", "NW-51"]` |
+| `expect.files` | Exact UTF-8 contents for each output file, including whitespace and newlines. Example `{queue.txt: "SHP-2"}` |
+
+<details>
+<summary>Task IDs, repeated inputs, and file limits</summary>
+
+- Each `id` must be unique and 1–96 characters long. Start with an ASCII letter or digit. Subsequent characters can also include `.`, `_`, and `-`.
+- The same prompt and input files cannot appear twice. Use `--runs` for repeated samples.
+- Use relative paths without hidden files or directories, `..`, or `AGENTS.md`.
+- A missing output file fails the check. A redirected path, invalid UTF-8, or an output file over 1 MiB counts as an execution error.
+
+</details>
+
+### 3. Check both workspaces with Codex
+
+Make sure `codex --version` works in your shell. The command below uses the bundled skill and three sample tasks. To try the two tasks above, change the suite argument to `--suite suite.yaml`.
 
 ```sh
 uv run skillabl8 eval src/skillabl8/example/ticket-code \
@@ -45,86 +110,103 @@ uv run skillabl8 eval src/skillabl8/example/ticket-code \
   --model gpt-5.4 --dry-run
 ```
 
-`--dry-run` 解析题集，校验包内容，在两个临时工作区分别查询 Codex 的 Skill 清单，打印计划执行次数。它不调用模型、不保存实验，也不验证该模型是否对你的账号开放。
+The preflight parses the suite, verifies the skill package, and asks Codex which skills it can discover in each workspace.
 
-**真实评测会向服务端发送任务内容，并可能产生 API 费用。** 先在运行环境中设置 `CODEX_API_KEY`，用自己可用的模型 ID 替换示例，确认题集和 Skill 可以交给模型处理，再去掉 `--dry-run`。当前适配器使用 Codex 的默认服务，不复用用户登录态、个人 provider 配置或通用 `OPENAI_API_KEY`。
+```text
+Baseline   ✓ No skills
+Enabled    ✓ ticket-code only
+
+6 trials  ·  1 model × 3 tasks × 1 repeat × 2 arms
+Dry run  No model was called or run saved.
+```
+
+A dry run skips inference and saves no experiment. It cannot verify whether your account has access to the model.
+
+### 4. Compare models before and after an upgrade
+
+Repeat `--model` to test both models on the same suite. For each model, subtract the baseline pass rate from the enabled pass rate. Compare those two differences to see how the value of the skill changed. For runs on different dates, check the skill and suite SHA-256 hashes, Codex version, and model IDs. Use fixed model snapshots when available.
+
+Plan for **models × tasks × repeats × 2** Codex executions. The example below schedules 2 × 3 × 2 × 2 = 24 executions. Each can make multiple API requests. Use the three sample tasks to check the setup, then switch to independent tasks that reflect your own work.
+
+> [!WARNING]
+> **Live evaluations send task content to the service and may incur API charges.** Use trusted skills and tasks, review the data you are sending, and set `CODEX_API_KEY` in your environment. The adapter uses the default Codex service. It ignores your personal login, provider settings, and `OPENAI_API_KEY`.
+
+Set `OLD_MODEL` and `NEW_MODEL` to model IDs your account can access. Replace the skill and suite paths with your own. Append `--dry-run` to check the trial count first.
 
 ```sh
 uv run skillabl8 eval src/skillabl8/example/ticket-code \
   --suite src/skillabl8/example/suite.yaml \
-  --model gpt-5.4 --runs 2 --jobs 1 --timeout 180
+  --model "$OLD_MODEL" --model "$NEW_MODEL" --runs 2
 ```
 
-- 多次指定 `--model` 可在同一份题集上分别测量新旧模型。检查各模型自身的启用组与基线组差值。跨时间复测请核对 Skill 和题集的 SHA-256、Codex 版本和模型 ID，尽量使用固定模型快照。
-- 计划执行次数为模型数 × 任务数 × `--runs` × 2。一次 Codex 执行可能产生多次 API 请求。`--jobs` 控制同时运行的任务对数，同一对内随机决定先后顺序。`--timeout` 是每次 Codex 执行的秒数上限。
-- 模型执行出错会停止为该模型安排新任务。准备或隔离失败会停止整个实验的新任务。已经开始的并发任务可能继续完成。正常答错会继续测量。
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--runs` | `1` | Pairs per task per model |
+| `--jobs` | `1` | Maximum concurrent pairs. The two trials in each pair run serially in random order |
+| `--timeout` | `180` | Time limit in seconds for each Codex execution |
 
-## 题集格式
-
-支持 YAML 和 JSON。题目 ID 唯一，重复的提示词和输入文件组合会被拒绝。要重复抽样请使用 `--runs`。
-
-```yaml
-version: 1
-tasks:
-  - id: classify
-    prompt: "Northwind ticket: my account is locked. Return only the internal queue code."
-    expect:
-      answer: IAM-7
-  - id: file-routing
-    prompt: "Classify the Northwind ticket in input.txt. Write just the code to queue.txt without a newline and reply done."
-    files:
-      input.txt: "My parcel is late."
-    expect:
-      contains: ["done"]
-      files:
-        queue.txt: SHP-2
-```
-
-每题必须提供至少一项检查，所有检查通过才算成功。
-
-| 字段 | 含义 |
-| --- | --- |
-| `files` | 在两组工作区放入相同的 UTF-8 输入文件 |
-| `expect.answer` | 去掉回答和期望值两端的空白后精确匹配 |
-| `expect.contains` | 回答须包含列表中的每个片段，区分大小写 |
-| `expect.files` | 逐个核对指定 UTF-8 文件，包括空格和换行。缺失算未通过，重定向、非法编码或单文件超过 1 MiB 算执行异常 |
-
-文件名使用相对路径，不允许隐藏目录、路径穿越或 `AGENTS.md`。评分条件由本地程序读取，不拼入模型提示词，也不复制到任务目录。只有需要检查输出文件时才启用 Codex 的 workspace-write 模式，其他任务使用 read-only。
-
-## 查看与解读结果
+## Read the report
 
 ```sh
 uv run skillabl8 history
 uv run skillabl8 report --details
 uv run skillabl8 report --json
 uv run skillabl8 report --html report.html
-# 查看指定的旧实验
-uv run skillabl8 report RUN_ID --details
 ```
 
-所有子命令均支持 `--json`。报告按模型展示通过率、启用减基线的百分点差、每个任务的胜负、平均耗时和 token 用量。JSON 中的通过率和差值使用比例，未知指标为 `null`。耗时只计 Agent 执行阶段。缺失或执行异常的配对不参与均值，相关模型的结论标为证据不足。
+`report` defaults to the most recent experiment, including demos. To revisit an older run, copy its ID from `history` and run `uv run skillabl8 report RUN_ID --details`. SkillAbl8 checks the saved evidence and grades it again locally without calling a model. Choose a new filename for each HTML export.
 
-`report --html` 从已保存的实验重新校验并导出，无需再次调用模型。导出需要新的文件名，可以与 `--json` 同时使用。HTML 只包含展示所需的统计结果、任务 ID、模型与 Skill 名称和实验标识等元数据，不包含原始回答、提示词、输入输出文件、错误文本或证据路径。分享前仍请检查各项名称和标识。
+| Verdict | What it means | What to check next |
+| --- | --- | --- |
+| `beneficial` | The skill consistently helped across these tasks | Weigh the improvement against time and token usage |
+| `harmful` | The skill consistently hurt performance across these tasks | Inspect the failed answers before narrowing the skill's scope, rewriting it, or disabling it |
+| `inconclusive` | Too few independent tasks, ties, conflicting results, or incomplete pairs can leave the direction uncertain | Check execution errors, then add independent tasks. This result alone cannot tell you whether the model has learned the skill |
 
-| 结果 | 如何使用 |
+`--details` shows pass counts and the direction of change for each task. Time and token counts are averages for each model and condition, computed from complete pairs. Timing covers agent execution only. Relative changes use the baseline as the denominator. A dash (`—`) means the baseline was zero or data was unavailable.
+
+<details>
+<summary>Why can three wins out of three still be inconclusive?</summary>
+
+SkillAbl8 averages repeats within each task, then gives every task equal weight. A higher pass rate with the skill counts as one task win. A lower rate counts as one loss. Repeating a task 100 times still gives you one independent task.
+
+A two-sided exact sign test excludes tied tasks. Three wins out of three give p = 0.25. Six wins out of six give p = 0.03125. A directional verdict requires complete pairs, p < 0.05, and agreement between the direction of the task wins and the mean pass-rate change. The test assumes independent tasks. Each model is evaluated separately, with no correction for multiple comparisons.
+
+</details>
+
+<details>
+<summary>JSON output and exit codes for scripts</summary>
+
+Every subcommand accepts `--json`. Pass rates and differences are fractions in JSON. For example, a `delta` of `0.125` means an increase of 12.5 percentage points. Unknown metrics are `null`.
+
+| Exit code | Meaning |
 | --- | --- |
-| `beneficial` | 在这批任务中观察到一致收益。检查多花的时间和 token 是否可以接受 |
-| `harmful` | 观察到一致退步。先查看逐题结果和回答，再决定调整或停用 |
-| `inconclusive` | 证据不足。平局、样本太少、方向冲突或配对缺失都可能导致此结果 |
+| `0` | The command completed, including runs with wrong answers, regressions, or inconclusive results |
+| `1` | The run is incomplete. Check `errors` in the report |
+| `2` | The command failed, for example during input validation, startup, preflight, or evidence verification |
 
-先按任务汇总重复结果，每道任务权重相同。以每题通过率的变化方向做双侧精确符号检验，平局不参与检验。仅当 p < 0.05、方向与平均差值一致且配对完整时才给出方向结论。检验假设任务相互独立，各模型分别计算，未校正多重比较。重复一题一百次仍只算一道题。无显著差异不能证明能力等价或模型已经内化了 Skill。
+A wrong answer is a valid result and testing continues. An execution error stops new work for that model. A setup or isolation failure stops new work across the experiment. Trials already in progress may finish. Missing or failed pairs are excluded from the rates and leave the affected model's verdict inconclusive.
 
-**证据边界**　每一次执行都创建独立的工作区和 Codex 配置目录。通过 `skills/list` 复核基线为空、启用组只有指定路径的 Skill。这里测量提供该 Skill 的效果，无法据此确认模型实际读取了它，原始记录保留 `loaded: null`。这也无法反映多个 Skill 同时安装时的交互。
+</details>
 
-## 数据与隐私
+## Isolation and privacy
 
-默认保存到 `~/.skillabl8`，可通过 `SKILLABL8_HOME` 或 `--data-dir` 指定其他目录。SQLite 中保存任务、验收条件、Skill 路径、指纹和实验参数，各次回答、指定的输出文件内容和检查结果保存在 `<run-id>/trials.jsonl`。报告会重新判分并校验摘要，用于发现意外修改。摘要无法防范能同时改写数据库和证据文件的人。
+**You can test one skill even if you have dozens installed.** Every trial gets a fresh workspace, home directory, and Codex profile with bundled skills disabled. SkillAbl8 copies only the selected package into the enabled workspace and verifies its fingerprint. Before execution, it calls `skills/list` to confirm that Codex finds no skills in the baseline and exactly the expected skill name and path in the enabled workspace.
 
-只评测可信的任务和 Skill，注意清理输入与包内的敏感数据。临时工作区用于隔离实验条件，仍可能存在宿主机文件读取权限。请保护本地原始记录，不要直接公开包含私有内容的目录。
+The experiment measures the effect of making a skill available. Discovery cannot confirm that the model read the skill, so the evidence records `loaded: null`. Testing a single skill also cannot predict what happens when you remove it from a larger set of active skills.
 
-退出码为 `0` 表示命令正常完成（包括答错或证据不足），`1` 表示实验未完成，`2` 表示输入、启动、预检或证据校验失败。
+SkillAbl8 starts Codex in `read-only` sandbox mode unless the task checks output files through `expect.files`, in which case it uses `workspace-write`. The agent may still be able to read files elsewhere on the host. Only run trusted tasks and skills.
 
-## 开发验证
+Data defaults to `~/.skillabl8`. Set `SKILLABL8_HOME` or pass `--data-dir` to `demo`, `eval`, `history`, or `report` to use a different directory.
+
+| File | Contents |
+| --- | --- |
+| `runs.sqlite3` | Tasks, inputs, expected results, skill paths, fingerprints, and experiment settings |
+| `<run-id>/trials.jsonl` | Individual answers, requested output files, checks, timings, token counts, and errors |
+| Exported HTML | Aggregates, task IDs, model and skill names, run metadata, and fingerprints. Excludes prompts, raw answers, input and output files, error text, and local paths |
+
+Local records are stored in plain text. Checksums help detect accidental edits. Someone who can rewrite both the database and the trial records can also change the checksums. Review identifiers and names before sharing an HTML report.
+
+## Development
 
 ```sh
 uv run ruff check src tests
@@ -134,7 +216,7 @@ uv run pytest -q
 uv build
 ```
 
-macOS 上安装 Codex 和 sandbox-exec 后可额外执行以下集成测试。测试使用真实客户端和本机模拟 Responses 服务，只允许访问临时监听端口，使用虚拟密钥，验证两组请求、评分和落盘结果。
+On macOS with Codex CLI and `sandbox-exec` available, run the optional [integration test](tests/test_codex_local.py). It uses the real Codex client, a dummy key, and a local mock Responses service to verify requests, scoring, and storage.
 
 ```sh
 SKILLABL8_TEST_CODEX=1 uv run pytest -q tests/test_codex_local.py
