@@ -1,0 +1,305 @@
+"""Local planning and bounded execution of one isolated experiment per skill."""
+
+import os
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+
+from .advice import Assessment
+from .agent import Agent
+from .decisions import Decision, Upgrade
+from .engine import Experiment, Purpose, execute, preflight
+from .evaluators import parse_json
+from .evidence import TaskEvidence, classify_tasks
+from .generate import Generated, generate
+from .isolation import check_suite_location
+from .policy import implicit_issue
+from .skills import Skill, resolve_skill, scan
+from .store import Store
+from .suite import StrictModel, Suite
+
+
+class PlanEntry(StrictModel):
+    name: str
+    path: Path
+    skill_sha256: str
+    suite: Suite | None
+
+
+class AuditPlan(StrictModel):
+    version: int = Field(ge=1, le=1)
+    skills: list[PlanEntry]
+
+
+class Finding(StrictModel):
+    name: str
+    path: Path | None
+    candidate_ref: str | None = None
+    skill_sha256: str
+    suite_sha256: str | None
+    status: Literal[
+        "ready",
+        "needs_suite",
+        "unsupported",
+        "skipped",
+        "preflight_passed",
+        "complete",
+        "incomplete",
+        "not_run",
+    ]
+    source: str
+    reason: str
+    targets: int
+    controls: int
+    evaluators: list[str]
+    task_evidence: TaskEvidence | None = None
+    run_id: str | None = None
+    assessments: dict[str, Assessment] = Field(default_factory=dict)
+    decisions: dict[str, Decision] = Field(default_factory=dict)
+    upgrade: Upgrade | None = None
+
+
+class AuditReport(StrictModel):
+    purpose: Purpose = "audit"
+    mode: Literal["plan", "dry_run", "run"]
+    models: list[str]
+    runs: int
+    trials_per_model: int
+    planned_trials: int | None
+    skills: list[Finding]
+    warnings: list[str]
+    saved_plan: Path | None = None
+    saved_suite: Path | None = None
+    counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    agent_version: str | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.mode != "plan" and (
+            not self.trials_per_model
+            or any(item.status in ("incomplete", "not_run") for item in self.skills)
+        )
+
+
+@dataclass
+class Candidate:
+    skill: Skill
+    suite: Suite | None
+    finding: Finding
+
+
+def _candidate(
+    skill: Skill, suite: Suite | None = None, *, skip: bool = False, suite_path: Path | None = None
+) -> Candidate:
+    issue = implicit_issue(skill)
+    generated = Generated(None, "unsupported", issue) if issue else generate(skill)
+    if suite is None and not skip:
+        suite = generated.suite
+    source, reason = generated.source, generated.reason
+    evidence = None
+    if suite is not None:
+        if issue:
+            raise ValueError(issue)
+        if source == "unsupported":
+            raise ValueError(f"Cannot override unsupported runtime requirements for {skill.name}")
+        suite.validate_workspace()
+        check_suite_location(skill, suite, suite_path)
+        if {t.kind for t in suite.tasks} != {"target", "control"}:
+            raise ValueError(f"Audit requires target and control tasks for {skill.name}")
+        if generated.suite is None or generated.suite.sha256 != suite.sha256:
+            source, reason = "manual", "Using custom tasks and checks."
+        evidence = classify_tasks(skill, suite, replay_only=source in {"examples", "mapping"})
+        if source in {"examples", "mapping"}:
+            reason = "Only replay cases. Add new targets with independent answers before deciding."
+        if evidence.warning and (source == "manual" or evidence.duplicates):
+            reason += " " + evidence.warning
+        status = "ready"
+    elif source == "unsupported":
+        status = "unsupported"
+    elif generated.suite is not None:
+        status, reason = "skipped", "Suite removed from the saved plan."
+    else:
+        status = "needs_suite"
+    tasks = suite.tasks if suite else []
+    return Candidate(
+        skill,
+        suite,
+        Finding(
+            name=skill.name,
+            path=skill.path,
+            skill_sha256=skill.sha256,
+            suite_sha256=suite.sha256 if suite else None,
+            source=source,
+            task_evidence=evidence,
+            status=status,
+            reason=reason,
+            targets=sum(t.kind == "target" for t in tasks),
+            controls=sum(t.kind == "control" for t in tasks),
+            evaluators=sorted({e for task in tasks for e in task.expect.evaluators}),
+        ),
+    )
+
+
+def prepare_try(
+    skill: Skill, suite: Suite | None, ref: str | None, *, suite_path: Path | None = None
+) -> Candidate:
+    candidate = _candidate(skill, suite, suite_path=suite_path)
+    if ref is not None:
+        # The downloaded directory exists only while this command is running.
+        candidate.finding.path = None
+        candidate.finding.candidate_ref = ref
+    return candidate
+
+
+def prepare(roots: list[Path], plan: Path | None) -> tuple[list[Candidate], list[str]]:
+    if plan is None:
+        skills, warnings = scan(roots)
+        return [_candidate(skill) for skill in skills], warnings
+    raw = plan.expanduser().read_bytes()
+    try:
+        parse_json(raw.decode("utf-8"))
+        saved = AuditPlan.model_validate_json(raw)
+    except (ValueError, RecursionError) as error:
+        # A malformed plan can contain private examples. Do not print input values.
+        raise ValueError("Invalid audit plan. Check version, tasks and expectations.") from error
+    seen = set()
+    selected = []
+    for entry in saved.skills:
+        if not entry.path.is_absolute() or not entry.path.is_dir():
+            raise ValueError("Expected an existing absolute skill directory in the plan")
+        skill = resolve_skill(str(entry.path), [])
+        if skill.path in seen:
+            raise ValueError("Duplicate skill directory in audit plan")
+        seen.add(skill.path)
+        if (skill.path, skill.name, skill.sha256) != (entry.path, entry.name, entry.skill_sha256):
+            raise ValueError(f"Skill changed since planning. Regenerate the plan for {skill.path}")
+        selected.append(_candidate(skill, entry.suite, skip=entry.suite is None))
+    return selected, []
+
+
+def _outside_skills(path: Path, candidates: list[Candidate]) -> Path:
+    target = path.expanduser().resolve()
+    if any(target.is_relative_to(c.skill.path) for c in candidates) or any(
+        (parent / "SKILL.md").is_file() for parent in (target, *target.parents)
+    ):
+        raise ValueError("Save plans and run storage outside skill directories")
+    return target
+
+
+def _write_private(path: Path, candidates: list[Candidate], data: StrictModel) -> Path:
+    dest = _outside_skills(path, candidates)
+    # Exclusive creation with a private mode. Never follow a dangling final symlink.
+    with open(
+        path.expanduser(), "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)
+    ) as file:
+        file.write(data.model_dump_json(indent=2) + "\n")
+    return dest
+
+
+def save_suite(path: Path, candidate: Candidate) -> Path:
+    if candidate.suite is None:
+        raise ValueError("No suite available to save. Supply a reviewed --suite.")
+    return _write_private(path, [candidate], candidate.suite)
+
+
+def save_plan(path: Path, candidates: list[Candidate]) -> Path:
+    plan = AuditPlan(
+        version=1,
+        skills=[
+            PlanEntry(
+                name=c.skill.name, path=c.skill.path, skill_sha256=c.skill.sha256, suite=c.suite
+            )
+            for c in candidates
+        ],
+    )
+    return _write_private(path, candidates, plan)
+
+
+def summarize(
+    candidates: list[Candidate],
+    warnings: list[str],
+    models: list[str],
+    runs: int,
+    *,
+    run: bool,
+    dry_run: bool,
+    purpose: Purpose = "audit",
+) -> AuditReport:
+    per_model = sum(len(c.suite.tasks) for c in candidates if c.suite) * 2 * runs
+    return AuditReport(
+        purpose=purpose,
+        mode="run" if run else "dry_run" if dry_run else "plan",
+        models=Experiment.unique_models(models),
+        runs=runs,
+        trials_per_model=per_model,
+        planned_trials=per_model * len(models) if models else None,
+        skills=[c.finding for c in candidates],
+        warnings=warnings,
+    )
+
+
+async def run_audit(
+    report: AuditReport,
+    candidates: list[Candidate],
+    agent: Agent,
+    store: Store,
+    *,
+    jobs: int,
+    trial_timeout: int,
+    progress: Callable[[str], None] | None = None,
+) -> None:
+    _outside_skills(store.root, candidates)
+    report.agent_version = agent.version
+    ready = [c for c in candidates if c.suite is not None]
+    # Check the whole batch before making the first potentially billable call.
+    for candidate in ready:
+        await preflight(agent, candidate.skill)
+        candidate.finding.status = "preflight_passed" if report.mode == "dry_run" else "not_run"
+    if report.mode != "run":
+        return
+    for candidate in ready:
+        item = candidate.finding
+        assert candidate.suite is not None
+        experiment = Experiment(
+            purpose=report.purpose,
+            candidate_ref=item.candidate_ref,
+            skill=candidate.skill,
+            suite=candidate.suite,
+            suite_source=item.source,
+            task_evidence=item.task_evidence,
+            models=report.models,
+            agent=agent.name,
+            agent_version=agent.version,
+            runs=report.runs,
+            jobs=jobs,
+            timeout=trial_timeout,
+        )
+        if progress is not None:
+            progress(f"{item.name} · {experiment.count} trials · {experiment.id}")
+        with store.record(experiment) as save:
+            try:
+                await execute(agent, experiment, save)
+            except ExceptionGroup as exc:
+                raise RuntimeError(f"Run interrupted. Inspect run {experiment.id}") from exc
+        result = store.report(experiment.id)
+        item.run_id = result.id
+        item.assessments = result.assessments
+        item.decisions = result.decisions
+        item.upgrade = result.upgrade
+        item.status = result.status
+        if result.status == "incomplete":
+            item.reason = "Incomplete experiment. Inspect the saved run for errors."
+            for other in ready:
+                if other.finding.status == "not_run":
+                    other.finding.reason = "Stopped after an incomplete experiment."
+            break
+    for model in report.models:
+        counts = Counter(
+            item.decisions[model].action for item in report.skills if model in item.decisions
+        )
+        if counts:
+            report.counts[model] = dict(counts)

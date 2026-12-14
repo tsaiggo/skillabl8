@@ -1,9 +1,11 @@
-"""macOS smoke test: SKILLABL8_TEST_CODEX=1 uv run pytest tests/test_codex_local.py."""
+"""macOS smoke tests: SKILLABL8_TEST_CODEX=1 uv run pytest tests/test_codex_local.py."""
 
 import json
 import os
 import shlex
 import shutil
+import tempfile
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -12,25 +14,31 @@ import pytest
 from typer.testing import CliRunner
 
 from skillabl8 import codex
+from skillabl8.demo import EXAMPLE
+from skillabl8.store import Store
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("SKILLABL8_TEST_CODEX") != "1", reason="opt-in Codex smoke test"
+)
 
 
-@pytest.mark.skipif(os.getenv("SKILLABL8_TEST_CODEX") != "1", reason="opt-in Codex smoke test")
-def test_real_codex_inventory_and_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def run_stub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    name: str | tuple[str, ...],
+    command: str | None,
+    *,
+    reply: Callable[[str, str, bool], str] | None = None,
+    expected_error: str | None = None,
+    max_output_tokens: int | None = None,
+) -> tuple[dict, list[str]]:
     from skillabl8.cli import app
 
     binary = shutil.which("codex")
     if not binary or not Path("/usr/bin/sandbox-exec").exists():
         pytest.skip("Requires Codex CLI and the macOS network sandbox")
 
-    name = "abl8-local-canary"
-    prompt = "Send a short greeting."
-    skill = tmp_path / name
-    skill.mkdir()
-    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Greet people\n---\nHello!\n")
-    task = {"id": "check", "prompt": prompt, "expect": {"answer": "stub-present"}}
-    suite = tmp_path / "suite.json"
-    suite.write_text(json.dumps({"version": 1, "tasks": [task]}))
-    data = tmp_path / "results"
     requests: list[str] = []
 
     class Responses(BaseHTTPRequestHandler):
@@ -39,14 +47,39 @@ def test_real_codex_inventory_and_output(tmp_path: Path, monkeypatch: pytest.Mon
             messages = json.dumps(body["input"])
             requests.append(messages)
             # Codex can omit descriptions, but includes names in its skill catalog.
-            answer = "stub-present" if name in messages else "stub-absent"
-            item = {
-                "id": "msg_1",
-                "type": "message",
-                "role": "assistant",
-                "status": "completed",
-                "content": [{"type": "output_text", "text": answer, "annotations": []}],
-            }
+            names = (name,) if isinstance(name, str) else name
+            enabled = any(value in messages for value in names)
+            if (
+                command
+                and enabled
+                and not any(row["type"] == "function_call_output" for row in body["input"])
+            ):
+                # Only use the fixed synthetic workspace. Never execute model-supplied code.
+                (manifest,) = tmp_path.glob("skillabl8-*/work/.agents/skills/target/SKILL.md")
+                cmd = f"{command} {shlex.quote(str(manifest))}"
+                tool_args: dict[str, str | int] = {"cmd": cmd}
+                if max_output_tokens is not None:
+                    tool_args["max_output_tokens"] = max_output_tokens
+                item = {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "arguments": json.dumps(tool_args),
+                    "status": "completed",
+                    "call_id": "call_1",
+                }
+            else:
+                if reply is not None:
+                    answer = reply(body["model"], messages, enabled)
+                else:
+                    answer = "stub-present" if enabled else "stub-absent"
+                item = {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": answer, "annotations": []}],
+                }
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -66,13 +99,25 @@ def test_real_codex_inventory_and_output(tmp_path: Path, monkeypatch: pytest.Mon
             "(version 1) (allow default) (deny network-outbound) "
             f'(allow network-outbound (remote ip "localhost:{port}"))'
         )
+        arguments = '"$@"'
+        if command:
+            # macOS rejects nested sandbox-exec. For the fixed tool calls only, the
+            # outer sandbox enforces both network and write isolation instead.
+            root = json.dumps(str(tmp_path.resolve()), ensure_ascii=False)
+            profile += (
+                f" (deny file-write*) (allow file-write* (subpath {root}) "
+                '(literal "/dev/null") (literal "/dev/ptmx") '
+                '(regex #"^/dev/pty.*") (regex #"^/dev/ttys.*"))'
+            )
+            arguments = '"${@/read-only/danger-full-access}"'
         wrapper = tmp_path / "codex"
         wrapper.write_text(
-            "#!/bin/sh\nexport NO_PROXY=localhost,127.0.0.1\n"
+            "#!/bin/bash\nexport NO_PROXY=localhost,127.0.0.1\n"
             f"exec /usr/bin/sandbox-exec -p {shlex.quote(profile)} "
-            f'{shlex.quote(binary)} "$@"\n'
+            f"{shlex.quote(binary)} {arguments}\n"
         )
         wrapper.chmod(0o700)
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path.resolve()))
         monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -89,8 +134,9 @@ request_max_retries = 0
 stream_max_retries = 0
 """
         monkeypatch.setattr(codex, "CONFIG", config)
-        args = ["eval", str(skill), "--suite", str(suite), "--model", "gpt-5.4"]
-        args.extend(["--data-dir", str(data), "--json"])
+        if not {"--from", "--model", "-m"}.intersection(args):
+            args.extend(["--model", "gpt-5.4"])
+        args.extend(["--data-dir", str(tmp_path / "results"), "--json"])
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -99,13 +145,210 @@ stream_max_retries = 0
             server.shutdown()
             worker.join()
 
+    if expected_error:
+        assert result.exit_code == 2 and expected_error in result.stderr, result.output
+        assert not requests
+        return {}, requests
     assert result.exit_code == 0, (result.output, result.exception)
-    assert sorted(name in request for request in requests) == [False, True]
+    return json.loads(result.stdout), requests
+
+
+@pytest.mark.parametrize(
+    ("command", "read"), [(None, "not_observed"), ("echo cat", "unknown"), ("cat", "verified")]
+)
+def test_real_codex_inventory_and_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str | None, read: str
+):
+    name = "abl8-local-canary"
+    prompt = "Send a short greeting."
+    skill = tmp_path / name
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Greet people\n---\nHello!\n")
+    task = {"id": "check", "prompt": prompt, "expect": {"answer": "stub-present"}}
+    suite = tmp_path / "suite.json"
+    suite.write_text(json.dumps({"version": 1, "tasks": [task]}))
+    args = ["eval", str(skill), "--suite", str(suite)]
+    report, requests = run_stub(tmp_path, monkeypatch, args, name, command)
+    assert sorted(name in request for request in requests) == [False, True] + [True] * bool(command)
     assert all(prompt in request and "stub-present" not in request for request in requests)
-    log = data / json.loads(result.stdout)["id"] / "trials.jsonl"
+    if command:
+        output = next(row for row in requests if '"type": "function_call_output"' in row)
+        assert ("Greet people" in json.loads(output)[-1]["output"]) == (command == "cat")
+    log = tmp_path / "results" / report["id"] / "trials.jsonl"
     trials = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(trials) == 2
     assert {t["arm"]: (t["answer"], t["passed"], t["error"]) for t in trials} == {
         "baseline": ("stub-absent", False, None),
         "enabled": ("stub-present", True, None),
     }
+    assert {t["arm"]: t["skill_read"] for t in trials} == {"baseline": "unknown", "enabled": read}
+    assert "Greet people" not in log.read_text() and "SKILL.md" not in log.read_text()
+
+
+def test_real_codex_audit_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    args = ["audit", str(EXAMPLE), "--run"]
+    audit, requests = run_stub(tmp_path, monkeypatch, args, "ticket-code", "cat")
+    run_id = audit["skills"][0]["run_id"]
+    store = Store(tmp_path / "results")
+    assert [row.id for row in store.history(10)] == [run_id]
+    report = store.report(run_id)
+    assert report.status == "complete" and report.expected == report.recorded == 8
+    assessment = report.assessments["gpt-5.4"]
+    assert audit["skills"][0]["assessments"]["gpt-5.4"] == assessment.model_dump(mode="json")
+    assert assessment.recommendation == "insufficient_evidence"
+    assert assessment.reads.verified == 4
+    assert len(assessment.targets.per_task) == 3
+    assert assessment.controls and len(assessment.controls.per_task) == 1
+    assert sum("ticket-code" not in row for row in requests) == 4
+    outputs = [json.loads(row)[-1].get("output", "") for row in requests]
+    assert sum("Duplicate payment → FIN-4" in output for output in outputs) == 4
+    trials = [json.loads(line) for line in report.evidence.read_text().splitlines()]
+    assert len({t["task_id"] for t in trials}) == 4
+    for trial in trials:
+        assert trial["passed"] is False and trial["error"] is None
+        enabled = trial["arm"] == "enabled"
+        assert trial["visible"] is enabled
+        assert trial["skill_read"] == ("verified" if enabled else "unknown")
+        assert trial["skill_read_evidence"] == ("codex_cat" if enabled else None)
+
+
+@pytest.mark.parametrize(
+    ("implicit", "size", "max_output_tokens", "truncated"),
+    [
+        (False, 84_104, None, True),
+        (True, 4096, None, False),
+        (True, 4097, None, False),
+        (True, 4097, 50, True),
+        (True, 84_104, None, True),
+    ],
+)
+def test_codex_policy_and_large_process_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    implicit: bool,
+    size: int,
+    max_output_tokens: int | None,
+    truncated: bool,
+):
+    name = "abl8-policy-canary"
+    skill = tmp_path / name
+    (skill / "agents").mkdir(parents=True)
+    (skill / "agents/openai.yaml").write_text(
+        f"policy:\n  allow_implicit_invocation: {str(implicit).lower()}\n"
+    )
+    header = f"---\nname: {name}\ndescription: Greet people\n---\n"
+    marker = "SENTINEL_MIDDLE\n"
+    padding = size - len(header + marker)
+    left = padding // 2
+    manifest = header + ("alpha " * size)[:left] + marker + ("bravo " * size)[: padding - left]
+    assert len(manifest.encode()) == size
+    (skill / "SKILL.md").write_text(manifest)
+    task = {"id": "check", "prompt": "Greet me.", "expect": {"answer": "stub-present"}}
+    suite = tmp_path / "suite.json"
+    suite.write_text(json.dumps({"version": 1, "tasks": [task]}))
+    args = ["eval", str(skill), "--suite", str(suite)]
+    report, requests = run_stub(
+        tmp_path,
+        monkeypatch,
+        args,
+        name,
+        "cat",
+        expected_error=None if implicit else "allow_implicit_invocation",
+        max_output_tokens=max_output_tokens,
+    )
+    if not implicit:
+        assert not requests and not (tmp_path / "results").exists()
+        return
+    assert sorted(name in request for request in requests) == [False, True, True]
+    (output,) = [
+        item["output"]
+        for request in requests
+        for item in json.loads(request)
+        if item["type"] == "function_call_output"
+    ]
+    # Codex can shorten the next model request after emitting a complete process read.
+    assert ("truncated" in output) is truncated
+    assert (marker in output) is not truncated
+    assert (manifest in output) is not truncated
+    store = Store(tmp_path / "results")
+    saved = store.report(report["id"])
+    assert saved.assessments["gpt-5.4"].reads.verified == 1
+    assert saved.assessments["gpt-5.4"].reads.unknown == 0
+    assert saved.assessments["gpt-5.4"].model_delivery == "unknown"
+    assert "SENTINEL_MIDDLE" not in saved.evidence.read_text()
+
+
+def test_real_batch_never_lists_or_reads_a_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    names = ("abl8-batch-pear", "abl8-batch-plum")
+    root = tmp_path / "installed"
+    for name in names:
+        path = root / name
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Map the given label to a team.\n---\n"
+            f"Input: order\nOutput: {name}-result\n"
+        )
+    batch, requests = run_stub(tmp_path, monkeypatch, ["audit", str(root), "--run"], names, "cat")
+    assert len({item["run_id"] for item in batch["skills"]}) == 2
+    assert batch["planned_trials"] == 8
+    # Each pair sends one baseline request and two enabled requests (before and after cat).
+    assert len(requests) == 12
+    assert sum(all(name not in row for name in names) for row in requests) == 4
+    for name in names:
+        assert sum(name in row for row in requests) == 4
+        assert sum(f"{name}-result" in row for row in requests) == 2
+    for item in batch["skills"]:
+        assert item["assessments"]["gpt-5.4"]["reads"]["verified"] == 2
+
+
+@pytest.mark.parametrize("purpose", ["try", "upgrade"])
+def test_real_codex_skill_decisions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purpose: str):
+    # One target and a control. The old model gains one pass with the skill,
+    # but the new model succeeds either way. One example cannot establish value.
+    name = "abl8-lifecycle-canary"
+    skill = tmp_path / name
+    skill.mkdir()
+    manifest = f"---\nname: {name}\ndescription: Map labels.\n---\nInput: orders\nOutput: ORD-7\n"
+    (skill / "SKILL.md").write_text(manifest)
+    old, new = "gpt-5.3-codex", "gpt-5.4"
+    models = [old] if purpose == "try" else [old, new]
+    args = (
+        ["try", str(skill), "-m", old]
+        if purpose == "try"
+        else ["audit", str(skill), "--from", old, "--to", new]
+    )
+
+    def reply(model: str, messages: str, enabled: bool) -> str:
+        if "REF-582" in messages:
+            return "REF-582"
+        return "ORD-7" if enabled or model == new else "other"
+
+    result, requests = run_stub(tmp_path, monkeypatch, [*args, "--run"], name, "cat", reply=reply)
+    assert result["purpose"] == purpose and result["models"] == models
+    (finding,) = result["skills"]
+    saved = Store(tmp_path / "results").report(finding["run_id"]).model_dump(mode="json")
+    assert saved["purpose"] == purpose
+    assert saved["decisions"] == finding["decisions"]
+    assert saved["upgrade"] == finding["upgrade"]
+    assert saved["expected"] == saved["recorded"] == 4 * len(models)
+    assert sum(name not in request for request in requests) == 2 * len(models)
+    assert sum("Output: ORD-7" in request for request in requests) == 2 * len(models)
+    for model in models:
+        assessment = finding["assessments"][model]
+        decision = finding["decisions"][model]
+        assert assessment["target_reads"]["verified"] == 1
+        assert assessment["targets"]["delta"] == (1 if model == old else 0)
+        # The one example comes from SKILL.md. It measures replay only.
+        assert decision["verified_reads"] == decision["target_pairs"] == 0
+        assert decision["target_delta"] is None
+        assert assessment["recommendation"] == "insufficient_evidence"
+        assert decision["action"] == "review"
+    if purpose == "upgrade":
+        upgrade = finding["upgrade"]
+        assert (upgrade["from_model"], upgrade["to_model"]) == (old, new)
+        assert upgrade["change"] is None
+        assert upgrade["action"] == "review"
+    else:
+        assert finding["upgrade"] is None
+    assert (skill / "SKILL.md").read_text() == manifest
+    assert not list(tmp_path.glob("skillabl8-*"))

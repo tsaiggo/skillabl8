@@ -9,12 +9,16 @@ from .skills import Skill
 from .suite import StrictModel, Task
 
 type Arm = Literal["baseline", "enabled"]
+type SkillRead = Literal["verified", "not_observed", "unknown"]
+type SkillReadEvidence = Literal["codex_cat", "codex_sed", "codex_head"]
 
 
 class Completion(StrictModel):
     answer: str
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
+    skill_read: SkillRead = "unknown"
+    skill_read_evidence: SkillReadEvidence | None = None
 
 
 class Agent(Protocol):

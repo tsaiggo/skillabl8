@@ -12,17 +12,25 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, T
 from rich.table import Column
 from rich.text import Text
 
+from .advice import Assessment
 from .agent import Arm
 from .analysis import Summary
+from .audit import AuditReport
 from .charts import BAD, GOOD, MUTED, WARN, axis, cost_change, distribution, diverging, extent, pp
+from .decisions import Decision, Metrics, Upgrade
 from .engine import Experiment, Trial
 from .skills import Skill
-from .store import Metrics, Report, RunInfo
+from .store import Report, RunInfo
 
 type Part = str | tuple[str, str] | Text
 ACCENT = "bold cyan"
 DOT = ("  ·  ", MUTED)
 VERDICTS = {"beneficial": ("↑", GOOD), "harmful": ("↓", BAD), "inconclusive": ("◇", WARN)}
+ACTIONS = {"install": GOOD, "keep": GOOD, "remove": BAD, "skip": WARN, "review": WARN}
+READ_NOTE = (
+    "Model delivery unknown. Verified reads confirm process output. "
+    "They cannot prove what the model received or used."
+)
 
 
 def _count(n: int, unit: str) -> str:
@@ -40,6 +48,11 @@ def _metric(value: float | None, suffix: str = "") -> str:
     if 0 < value < 1:
         return f"{value:.2g}{suffix}"
     return f"{value:,.1f}{suffix}" if value % 1 else f"{value:,.0f}{suffix}"
+
+
+def _change(value: float | None, unit: str) -> str:
+    sign = "+" if value is not None and value > 0 else ""
+    return f"{sign}{_metric(value)} {unit}"
 
 
 class Terminal:
@@ -150,12 +163,13 @@ class Terminal:
         for i, entry in enumerate(entries):
             if i:
                 self.console.print()
-            self.split(
-                Text.assemble(
-                    (entry.skill, "bold"), DOT, entry.agent, DOT, (", ".join(entry.models), "cyan")
-                ),
-                Text(_date(entry), style=MUTED),
+            label = Text(entry.skill, "bold")
+            if entry.purpose != "eval":
+                label.append_text(Text.assemble(DOT, entry.purpose))
+            label.append_text(
+                Text.assemble(DOT, entry.agent, DOT, (", ".join(entry.models), "cyan"))
             )
+            self.split(label, Text(_date(entry), style=MUTED))
             hashes = f"skill {entry.skill_sha256[:8]}  ·  suite {entry.suite_sha256[:8]}"
             self.split(Text(entry.id), Text(hashes, style=MUTED), literal=True)
         self.rule()
@@ -167,6 +181,8 @@ class Terminal:
         self.field("Models", (", ".join(plan.models), ACCENT))
         self.field("Baseline", ("✓ ", GOOD), "No skills")
         self.field("Enabled", ("✓ ", GOOD), (plan.skill.name, "bold"), (" only", MUTED))
+        if plan.task_evidence and plan.task_evidence.warning:
+            self.line((plan.task_evidence.warning, WARN))
         self.console.print()
         self.line(
             (_count(plan.count, "trial"), "bold"),
@@ -175,6 +191,229 @@ class Terminal:
             f"{_count(plan.runs, 'repeat')} × 2 arms",
         )
         self.line(("Dry run  ", WARN), "No model was called or run saved.")
+
+    def decision(self, model: str, decision: Decision) -> None:
+        self.field(
+            "Model", (model, "bold"), DOT, (decision.action.upper(), ACTIONS[decision.action])
+        )
+        self.field("Why", decision.reason)
+        self.field(
+            "New cases",
+            (decision.effect, VERDICTS[decision.effect][1]),
+            DOT,
+            pp(decision.target_delta),
+        )
+        if decision.target_pairs:
+            reads = [f"{decision.verified_reads}/{decision.target_pairs} verified"]
+            if decision.unknown_reads:
+                reads.append(f"{decision.unknown_reads} unknown")
+            if decision.not_observed_reads:
+                reads.append(f"{decision.not_observed_reads} not observed")
+            self.field("Reads", ", ".join(reads))
+        else:
+            self.field("Reads", "No eligible completed pairs")
+        self.field(
+            "Avg cost Δ",
+            _change(decision.tokens_delta, "tokens"),
+            DOT,
+            _change(decision.latency_delta_ms, "ms"),
+        )
+
+    def upgrade(self, upgrade: Upgrade) -> None:
+        self.field(
+            "Upgrade",
+            (f"{upgrade.from_model} → {upgrade.to_model}", "bold"),
+            DOT,
+            (upgrade.action.upper(), ACTIONS[upgrade.action]),
+        )
+        self.field("Change", pp(upgrade.change), DOT, "new − old target lift")
+        self.field("Why", upgrade.reason)
+
+    def advice(
+        self, result: Assessment, *, details: bool = False, decision: Decision | None = None
+    ) -> None:
+        if decision is None:
+            label = result.recommendation.replace("_", " ").upper()
+            color = {"keep": GOOD, "disable": BAD}.get(result.recommendation, WARN)
+            self.field("Advice", (label, color), DOT, f"targets {pp(result.targets.delta)}")
+        elif result.recommendation == "optimize" or (details and decision.action == "remove"):
+            self.field("Evidence", (result.recommendation.upper(), WARN))
+        target = result.targets
+        if result.decision_targets and result.decision_targets.tasks:
+            new = result.decision_targets
+            self.field(
+                "Eligible",
+                pp(new.delta),
+                DOT,
+                _count(new.tasks, "target"),
+                DOT,
+                f"p={new.p_value:.4g}" if new.p_value is not None else "p=—",
+            )
+        self.field(
+            "Targets",
+            target.verdict,
+            DOT,
+            f"{target.task_wins}W / {target.task_losses}L / {target.task_ties}T",
+            DOT,
+            f"p={target.p_value:.4g}" if target.p_value is not None else "p=—",
+        )
+        if result.controls is not None:
+            self.field(
+                "Controls",
+                pp(result.controls.delta),
+                DOT,
+                _count(len(result.control_regressions), "regression"),
+            )
+        self.line(("Process reads on completed pairs", MUTED))
+        for label, counts in (("Targets", result.target_reads), ("Controls", result.control_reads)):
+            if label == "Controls" and result.controls is None:
+                continue
+            self.field(
+                label,
+                f"{counts.verified} verified",
+                DOT,
+                f"{counts.not_observed} not observed",
+                DOT,
+                f"{counts.unknown} unknown",
+            )
+        if decision is None:
+            self.field("Why", result.reason)
+        if result.control_regressions:
+            self.field("Regressed", ("↓ " + ", ".join(result.control_regressions), BAD))
+        if result.unverified_changes:
+            self.field("Unverified", ", ".join(result.unverified_changes))
+        if details:
+            for task, reads in result.reads_by_task.items():
+                role = "target" if task in result.targets.per_task else "control"
+                checks = ", ".join(result.evaluators[task])
+                self.line(
+                    (task, ACCENT),
+                    DOT,
+                    role,
+                    DOT,
+                    checks,
+                    DOT,
+                    f"reads {reads.verified} verified / {reads.not_observed} not observed / {reads.unknown} unknown",
+                )
+
+    def audit(self, report: AuditReport, *, details: bool) -> None:
+        plan = "GitHub plan" if any(item.candidate_ref for item in report.skills) else "Local plan"
+        title = {"plan": plan, "dry_run": "Preflight", "run": "Results"}[report.mode]
+        ready = sum(bool(item.targets) for item in report.skills)
+        section = {"try": "Try before installing", "upgrade": "Model upgrade"}.get(
+            report.purpose, "Audit"
+        )
+        self.header(section, Text(title, style=ACCENT))
+        self.field(
+            "Coverage",
+            f"{ready}/{len(report.skills)} testable",
+            DOT,
+            _count(len(report.warnings), "scan warning"),
+        )
+        if report.counts:
+            for model, counts in report.counts.items():
+                row = Text(model, style="bold")
+                for action, count in counts.items():
+                    row.append_text(
+                        Text.assemble(DOT, (f"{count} {action.upper()}", ACTIONS[action]))
+                    )
+                self.line(row)
+        elif report.models:
+            self.field("Models", ", ".join(report.models))
+        total = report.planned_trials
+        self.field(
+            "Planned",
+            f"{total} trials"
+            if total is not None
+            else f"{report.trials_per_model} trials per model",
+            DOT,
+            _count(report.runs, "repeat"),
+            DOT,
+            "both arms",
+        )
+        duplicates = Counter(item.name for item in report.skills)
+        short = not details and len(report.skills) - ready > 5
+        if short:
+            groups = Counter(
+                (item.status, item.reason) for item in report.skills if not item.targets
+            )
+            for (status, reason), count in groups.most_common():
+                self.line((f"{count} {status.replace('_', ' ')}  ", WARN), reason)
+            self.line(("Use --details to list each skipped skill.", MUTED))
+        for item in report.skills:
+            if short and not item.targets:
+                continue
+            self.rule()
+            self.split(
+                Text.assemble((item.name, "bold"), DOT, (item.skill_sha256[:8], MUTED)),
+                Text(
+                    item.status.replace("_", " "),
+                    style=GOOD
+                    if item.targets and item.status not in ("incomplete", "not_run")
+                    else WARN,
+                ),
+            )
+            if item.candidate_ref:
+                self.field("Source", item.candidate_ref, literal=True)
+            if report.purpose == "try":
+                self.field("SHA-256", item.skill_sha256, literal=True)
+            if duplicates[item.name] > 1 and item.path is not None:
+                self.field("Directory", self.path(item.path), literal=True)
+            if item.upgrade:
+                self.upgrade(item.upgrade)
+            for model, decision in item.decisions.items():
+                self.decision(model, decision)
+            if item.targets:
+                self.field(
+                    "Suite",
+                    item.source,
+                    DOT,
+                    _count(item.targets, "target"),
+                    DOT,
+                    _count(item.controls, "control"),
+                    DOT,
+                    ", ".join(item.evaluators),
+                )
+            if details or item.status != "complete" or item.source != "manual":
+                self.line((item.reason, MUTED))
+            for model, result in item.assessments.items():
+                if len(item.assessments) > 1:
+                    self.field("Evidence", (model, "bold"))
+                self.advice(result, details=details, decision=item.decisions.get(model))
+            if item.run_id:
+                self.field("Run", item.run_id, literal=True)
+        self.rule()
+        if report.saved_plan:
+            self.field("Saved", self.path(report.saved_plan), literal=True)
+        if report.saved_suite:
+            self.field("Saved", self.path(report.saved_suite), literal=True)
+        if report.mode == "run" and ready:
+            self.line(("Inspect  ", MUTED), "skillabl8 report <run-id> --details")
+            self.line((READ_NOTE, MUTED))
+            self.line(("Advice applies only to the tested tasks. No skills were changed.", MUTED))
+        else:
+            self.line(("No model called. ", GOOD), "No installed skills changed.")
+            if report.purpose == "try":
+                if ready and not report.saved_suite:
+                    self.line("Review tasks with ", ("--save-suite suite.json", ACCENT))
+                if ready:
+                    self.line(
+                        "After review, add ",
+                        ("--suite <file> --sha256 <hash> -m <model> --run", ACCENT),
+                    )
+                elif report.skills[0].status == "needs_suite":
+                    self.line("Supply target and control tasks with ", ("--suite <file>", ACCENT))
+            elif not report.skills:
+                self.line("Try ", ("skillabl8 audit <directory>", ACCENT))
+            elif not report.saved_plan:
+                self.line("Review tasks with ", ("--save-plan plan.json", ACCENT))
+            else:
+                models = "--from <old> --to <new>" if report.purpose == "upgrade" else "-m <model>"
+                self.line("After review, use ", (f"--plan <file> {models} --run", ACCENT))
+        if report.warnings:
+            errors = Terminal(stderr=True)
+            for warning in report.warnings:
+                errors.line(("!  ", WARN), warning)
 
     def report(self, report: Report, *, details: bool) -> None:
         complete = report.status == "complete"
@@ -193,6 +432,17 @@ class Terminal:
         self.split(subtitle, Text(_date(report), style=MUTED))
         if report.agent == "demo":
             self.line(("DEMO  ", WARN), "Synthetic data. No model called.")
+        elif report.suite_source != "manual":
+            self.field("Suite", report.suite_source, DOT, report.suite_sha256[:12])
+        if report.candidate_ref:
+            self.field("Source", report.candidate_ref, literal=True)
+        if report.upgrade:
+            self.upgrade(report.upgrade)
+        for model, decision in report.decisions.items():
+            self.decision(model, decision)
+        if report.decisions:
+            self.rule()
+            self.line(("All tasks", "bold"), DOT, ("including controls", MUTED))
         if len(report.summaries) > 1:
             self.comparison(report.summaries)
         for model, summary in report.summaries.items():
@@ -207,9 +457,13 @@ class Terminal:
             self.outcomes(summary)
             if details:
                 self.tasks(summary)
+            if report.agent != "demo" and model in report.assessments:
+                self.advice(
+                    report.assessments[model], details=details, decision=report.decisions.get(model)
+                )
         self.rule()
         if report.agent != "demo":
-            self.line(("Measures availability. Actual invocation was not verified.", MUTED))
+            self.line((READ_NOTE, MUTED))
         self.field("Run", report.id, literal=True)
         self.field("Evidence", (self.path(report.evidence), MUTED), literal=True)
         if report.errors:

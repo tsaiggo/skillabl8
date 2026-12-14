@@ -1,229 +1,114 @@
 # SkillAbl8
 
-**English** · [简体中文](https://github.com/tsaiggo/skillabl8/blob/main/README.zh-CN.md)
+**English** · [简体中文](https://github.com/tsaiggo/skillabl8/blob/main/README.zh-CN.md) · [PyPI](https://pypi.org/project/skillabl8/) · [CLI guide](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md)
 
-**Which agent skills are still worth keeping after a model upgrade?**
+**Should I install this skill? Should I still keep it after a model upgrade?**
 
-SkillAbl8 is a Python CLI that tests a local skill on tasks you choose. For each task, it runs the same model twice in separate workspaces. The **baseline** has no skills available. The **enabled** run has only the skill you're testing. Compare pass rates, inspect regressions, and see how much time and how many tokens the skill adds or saves.
+SkillAbl8 runs the same tasks on your Codex model with and without one skill. It recommends what to do **for that model**, shows where the skill helped or got in the way, and reports the extra time and tokens. It never installs, disables or removes skills.
 
-SkillAbl8 currently supports **Codex CLI**. You can test one skill across multiple models in a single experiment. Your installed skills stay untouched.
+| Your decision | Plan with uv | After a completed test |
+| --- | --- | --- |
+| Try a candidate before installing | `uvx skillabl8 try ./my-skill -m my-model` | Install, skip or review |
+| Review installed skills | `uvx skillabl8 audit -m my-model` | Keep, review or consider removal |
+| Switch models | `uvx skillabl8 audit --from old-model --to new-model` | See how the benefit changed and what to do on the new model |
 
-[Quick start](#quick-start) · [Test your own skill](#test-your-own-skill) · [Read the report](#read-the-report) · [Isolation and privacy](#isolation-and-privacy) · [Development](#development)
+These commands **plan only**. Replace the example paths and model IDs with your own. [Review the tasks](#try-a-skill-before-installing) before adding `--run`. If you have an older version cached, run `uvx skillabl8@latest --version` to fetch the latest release.
 
-## Quick start
-
-Run the [PyPI release](https://pypi.org/project/skillabl8/) with uv. The demo uses Python 3.12+ and runs offline after setup. No Codex installation or API key is needed.
+## See it in action offline
 
 ```sh
 uvx skillabl8 demo --compare
 ```
 
-To keep the CLI on your machine, run `uv tool install skillabl8`. Once uv’s tool directory is on your `PATH`, use `skillabl8` directly.
+`demo` replays fixed answers offline. Add `--compare` to compare three fictional models on 12 tasks, with three attempts per task in each condition. No Codex installation or API key needed.
 
-To try the latest code on GitHub, run `uvx --from git+https://github.com/tsaiggo/skillabl8.git skillabl8 demo --compare`.
+![Demo of the ticket-code skill. Pass rates change by +44.4 points on atlas-v1, +8.3 on atlas-v2 and −33.3 on atlas-mini. Each square represents one task.](https://raw.githubusercontent.com/tsaiggo/skillabl8/main/docs/skillabl8-demo.svg)
 
-The demo tests a [ticket routing skill](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/ticket-code/SKILL.md) on three fictional models. Each model runs three pairs per task across [12 tasks](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/comparison.yaml), for 216 trials. Responses and token counts are simulated. Timings reflect the local simulation.
+## Up 8.3 percentage points. Would you keep it?
 
-```text
-DEMO  Synthetic data. No model called.
+Look at the middle row. On `atlas-v2`, the pass rate goes from **80.6% to 88.9%**. But three of those little squares are red.
 
-Pass-rate change  ·  Enabled − baseline
-Model        -45                     0                     +45        Δ pp
-atlas-v1     ────────────────────────│████████████████████████    +44.4 pp
-atlas-v2     ────────────────────────│████────────────────────     +8.3 pp
-atlas-mini   ──────██████████████████│────────────────────────    -33.3 pp
-```
+The [ticket routing skill](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/ticket-code/SKILL.md) knows that late deliveries go to queue `SHP-2`. Compare two tasks from the third attempt on `atlas-v2`.
 
-The same skill raises the pass rate by 44.4 percentage points (pp) on `atlas-v1` and lowers it by 33.3 points on `atlas-mini`.
+| Task | No skill | With `ticket-code` |
+| --- | --- | --- |
+| A parcel is three days late. Which queue? | ❌ `SHIPPING` | ✅ `SHP-2` |
+| Delivery delayed for order NW-51. What's the order ID? | ✅ `NW-51` | ❌ `SHP-2` |
 
-**What about `atlas-v2`?** Its pass rate rises from 80.6% to 88.9%, but only four tasks improve. Five tie and three get worse. Average input tokens increase by 26.6%. The verdict is `inconclusive`. Let's look at one of the regressions.
+The model picked the right queue twice. Only one question asked for a queue.
+
+<details>
+<summary><strong>One more.</strong> Ask for the currency in “Duplicate payment of 15 EUR”. Can you guess which code the model returned?</summary>
+
+The baseline returned `EUR`. With the skill available, the model returned `FIN-4`, the queue for duplicate payments. That's the last red square in the middle row.
+
+You can check all three answers in the file listed under `Evidence` in the terminal. Look for `atlas-v2`, repeat `3`, and the task IDs `late-parcel`, `order-id`, and `currency`.
+
+</details>
+
+Across all 12 tasks, four improved, five tied, and three regressed. Average input tokens rose by 26.6%. The verdict is **inconclusive**. You can inspect the three regressions without running the demo again.
 
 ```sh
 uvx skillabl8 report --details
 uvx skillabl8 report --html comparison.html
 ```
 
-Open `comparison.html` in a browser. Select `atlas-v2`, filter the task matrix to **Regressed**, then switch to **Passes**. The `order-id` task drops from 3/3 to 2/3.
+Open `comparison.html` and choose **atlas-v2 → Regressed → Passes**. The order ID task drops from 3/3 to 2/3.
 
-To see what went wrong, open the file listed under `Evidence` in the terminal. Find the third pair for `atlas-v2` on `order-id`. The task asked for an order ID. The baseline returned `NW-51`. With the skill available, the model returned the routing code `SHP-2` instead.
+## Try a skill before installing
 
-## Test your own skill
+Point `try` at a local directory, a `SKILL.md`, or one skill in a public GitHub repository. Try the public ticket routing example from any directory.
 
-### 1. Choose a skill
+```sh
+uvx skillabl8 try github:tsaiggo/skillabl8/src/skillabl8/example/ticket-code --save-suite routing.json
+```
 
-Run `uvx skillabl8 scan` in your project to find local skills. To follow the examples below with the bundled skill and task suite, clone the repository first.
+This downloads a temporary archive and creates a suite without calling a model. The ticket skill yields **three routing tasks and one control**. The control mentions a duplicate payment but asks for a reference ID. The three targets replay answers supplied by the skill. **A perfect replay still gets REVIEW.** Add new cases from your work with independently checked answers to the private `routing.json` file. Keep the file and its copies outside the skill directory.
+
+[Review and pin the candidate](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#try-before-installing) with `--sha256` and reuse your cases with `--suite routing.json`. Only run trusted skills and tasks.
+
+## Which installed skills still help?
+
+Start with an inventory, then replace `./my-skill` with the directory of a skill you want to test.
+
+```sh
+uvx skillabl8 audit
+uvx skillabl8 audit ./my-skill --save-plan plan.json
+uvx skillabl8 audit --plan plan.json --from old-model --to new-model --dry-run
+```
+
+The last command uses Codex CLI to check isolation. Each model sees the same questions, once with no skills and once with only the selected skill. A smaller gain on the new model can still mean **keep**. Uncertain evidence means **review**. A **remove** suggestion requires consistent verified regressions and calls for a retest on that model. Improvements on controls alongside target losses trigger a review of the task labels.
+
+Check the plan before spending money. Skills that disable implicit invocation are excluded. SkillAbl8 reports the effect on tasks separately from evidence that a process read `SKILL.md`. It checks the output against the file regardless of length. Codex can still shorten the result before the model sees it.
+
+For `try` and `audit`, live tests require `--run`, model IDs and `CODEX_API_KEY`. For `audit`, also give a directory or a reviewed plan. Live tests send content to the service and can incur charges. Inspect a saved result with `uvx skillabl8 report RUN_ID --details` or export it with `--html report.html`. [How decisions work](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#reading-the-advice).
+
+## Try a custom suite
+
+Start with `uvx skillabl8 scan` in your project. Pick a skill and [write a task suite](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#task-suites) with at least one task where it should help and another where it should stay out of the way.
+
+Could a single line fix the routing mistake? Try adding *“Only return a queue code when the user asks you to route a ticket”* to the skill. Use `eval` with Codex CLI to test changes. Start with a dry run.
 
 ```sh
 git clone https://github.com/tsaiggo/skillabl8.git
-cd skillabl8
-uv sync --locked
-uv run skillabl8 scan
-uv run skillabl8 scan src/skillabl8/example
+cd skillabl8/src/skillabl8/example
+uvx skillabl8 eval ./ticket-code --suite comparison.yaml --model gpt-5.4 --dry-run
 ```
-
-`scan` lists skill names, package fingerprints, and paths. By default it checks `.agents/skills` and `.codex/skills` from the current directory up to the Git root, plus `~/.agents/skills` and `$CODEX_HOME/skills` (usually `~/.codex/skills`).
-
-Pass a unique name, a directory, or a path to `SKILL.md` to `eval`. **Use a path for duplicate names or skills outside the default search locations.** Custom scan directories apply only to that invocation. The scanner deduplicates aliases to the same package and warns when it skips packages with invalid metadata, internal symlinks, or special files.
-
-### 2. Write a task suite
-
-Include both tasks where the skill should help and tasks where it might get in the way. Both examples below mention a late delivery. Only the first calls for a routing code.
-
-```yaml
-version: 1
-tasks:
-  - id: route-ticket
-    prompt: "A Northwind parcel is three days late. Return only the internal queue code."
-    expect:
-      answer: "SHP-2"
-
-  - id: order-id
-    prompt: "Extract the order ID from ticket.txt. Return only the ID."
-    files:
-      ticket.txt: "Northwind order NW-51 is three days late."
-    expect:
-      answer: "NW-51"
-```
-
-Save this as `suite.yaml` or start from the [bundled suite](https://github.com/tsaiggo/skillabl8/blob/main/src/skillabl8/example/suite.yaml). SkillAbl8 accepts YAML and JSON. It grades results locally and keeps `expect` out of the prompt and task workspace. Each task needs at least one check, and every check must pass.
-
-| Field | Behavior |
-| --- | --- |
-| `files` | Optional UTF-8 input files, identical in both workspaces |
-| `expect.answer` | Exact match after trimming both strings. Quote numeric answers such as `"42"` |
-| `expect.contains` | All listed substrings must appear in the answer, with matching case. Example `["done", "NW-51"]` |
-| `expect.files` | Exact UTF-8 contents for each output file, including whitespace and newlines. Example `{queue.txt: "SHP-2"}` |
-
-<details>
-<summary>Task IDs, repeated inputs, and file limits</summary>
-
-- Each `id` must be unique and 1–96 characters long. Start with an ASCII letter or digit. Subsequent characters can also include `.`, `_`, and `-`.
-- The same prompt and input files cannot appear twice. Use `--runs` for repeated samples.
-- Use relative paths without hidden files or directories, `..`, or `AGENTS.md`.
-- A missing output file fails the check. A redirected path, invalid UTF-8, or an output file over 1 MiB counts as an execution error.
-
-</details>
-
-### 3. Check both workspaces with Codex
-
-Make sure `codex --version` works in your shell. The command below uses the bundled skill and three sample tasks. To try the two tasks above, change the suite argument to `--suite suite.yaml`.
-
-```sh
-uv run skillabl8 eval src/skillabl8/example/ticket-code \
-  --suite src/skillabl8/example/suite.yaml \
-  --model gpt-5.4 --dry-run
-```
-
-The preflight parses the suite, verifies the skill package, and asks Codex which skills it can discover in each workspace.
 
 ```text
 Baseline   ✓ No skills
 Enabled    ✓ ticket-code only
-
-6 trials  ·  1 model × 3 tasks × 1 repeat × 2 arms
-Dry run  No model was called or run saved.
 ```
 
-A dry run skips inference and saves no experiment. It cannot verify whether your account has access to the model.
+`--dry-run` checks what Codex can see and counts the planned trials without calling a model. It can't tell you whether the model will read the skill.
 
-### 4. Compare models before and after an upgrade
+**Ready to run it for real?** Use a trusted skill and suite, choose a model you can access, set `CODEX_API_KEY`, and remove `--dry-run`. Task content goes to the service and API charges may apply. The example schedules 24 Codex executions. To measure an edit, run the suite before and after changing `ticket-code/SKILL.md`.
 
-Repeat `--model` to test both models on the same suite. For each model, subtract the baseline pass rate from the enabled pass rate. Compare those two differences to see how the value of the skill changed. For runs on different dates, check the skill and suite SHA-256 hashes, Codex version, and model IDs. Use fixed model snapshots when available.
+To test an upgrade, pass `--model` twice with different IDs. Compare the skill's effect on each model. In our demo, for example, the gain shrank from **+44.4** to **+8.3** percentage points between `atlas-v1` and `atlas-v2`.
 
-Plan for **models × tasks × repeats × 2** Codex executions. The example below schedules 2 × 3 × 2 × 2 = 24 executions. Each can make multiple API requests. Use the three sample tasks to check the setup, then switch to independent tasks that reflect your own work.
+## Keep exploring
 
-> [!WARNING]
-> **Live evaluations send task content to the service and may incur API charges.** Use trusted skills and tasks, review the data you are sending, and set `CODEX_API_KEY` in your environment. The adapter uses the default Codex service. It ignores your personal login, provider settings, and `OPENAI_API_KEY`.
-
-Set `OLD_MODEL` and `NEW_MODEL` to model IDs your account can access. Replace the skill and suite paths with your own. Append `--dry-run` to check the trial count first.
-
-```sh
-uv run skillabl8 eval src/skillabl8/example/ticket-code \
-  --suite src/skillabl8/example/suite.yaml \
-  --model "$OLD_MODEL" --model "$NEW_MODEL" --runs 2
-```
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--runs` | `1` | Pairs per task per model |
-| `--jobs` | `1` | Maximum concurrent pairs. The two trials in each pair run serially in random order |
-| `--timeout` | `180` | Time limit in seconds for each Codex execution |
-
-## Read the report
-
-```sh
-uv run skillabl8 history
-uv run skillabl8 report --details
-uv run skillabl8 report --json
-uv run skillabl8 report --html report.html
-```
-
-`report` defaults to the most recent experiment, including demos. To revisit an older run, copy its ID from `history` and run `uv run skillabl8 report RUN_ID --details`. SkillAbl8 checks the saved evidence and grades it again locally without calling a model. Choose a new filename for each HTML export.
-
-| Verdict | What it means | What to check next |
-| --- | --- | --- |
-| `beneficial` | The skill consistently helped across these tasks | Weigh the improvement against time and token usage |
-| `harmful` | The skill consistently hurt performance across these tasks | Inspect the failed answers before narrowing the skill's scope, rewriting it, or disabling it |
-| `inconclusive` | Too few independent tasks, ties, conflicting results, or incomplete pairs can leave the direction uncertain | Check execution errors, then add independent tasks. This result alone cannot tell you whether the model has learned the skill |
-
-`--details` shows pass counts and the direction of change for each task. Time and token counts are averages for each model and condition, computed from complete pairs. Timing covers agent execution only. Relative changes use the baseline as the denominator. A dash (`—`) means the baseline was zero or data was unavailable.
-
-<details>
-<summary>Why can three wins out of three still be inconclusive?</summary>
-
-SkillAbl8 averages repeats within each task, then gives every task equal weight. A higher pass rate with the skill counts as one task win. A lower rate counts as one loss. Repeating a task 100 times still gives you one independent task.
-
-A two-sided exact sign test excludes tied tasks. Three wins out of three give p = 0.25. Six wins out of six give p = 0.03125. A directional verdict requires complete pairs, p < 0.05, and agreement between the direction of the task wins and the mean pass-rate change. The test assumes independent tasks. Each model is evaluated separately, with no correction for multiple comparisons.
-
-</details>
-
-<details>
-<summary>JSON output and exit codes for scripts</summary>
-
-Every subcommand accepts `--json`. Pass rates and differences are fractions in JSON. For example, a `delta` of `0.125` means an increase of 12.5 percentage points. Unknown metrics are `null`.
-
-| Exit code | Meaning |
-| --- | --- |
-| `0` | The command completed, including runs with wrong answers, regressions, or inconclusive results |
-| `1` | The run is incomplete. Check `errors` in the report |
-| `2` | The command failed, for example during input validation, startup, preflight, or evidence verification |
-
-A wrong answer is a valid result and testing continues. An execution error stops new work for that model. A setup or isolation failure stops new work across the experiment. Trials already in progress may finish. Missing or failed pairs are excluded from the rates and leave the affected model's verdict inconclusive.
-
-</details>
-
-## Isolation and privacy
-
-**You can test one skill even if you have dozens installed.** Every trial gets a fresh workspace, home directory, and Codex profile with bundled skills disabled. SkillAbl8 copies only the selected package into the enabled workspace and verifies its fingerprint. Before execution, it calls `skills/list` to confirm that Codex finds no skills in the baseline and exactly the expected skill name and path in the enabled workspace.
-
-The experiment measures the effect of making a skill available. Discovery cannot confirm that the model read the skill, so the evidence records `loaded: null`. Testing a single skill also cannot predict what happens when you remove it from a larger set of active skills.
-
-SkillAbl8 starts Codex in `read-only` sandbox mode unless the task checks output files through `expect.files`, in which case it uses `workspace-write`. The agent may still be able to read files elsewhere on the host. Only run trusted tasks and skills.
-
-Data defaults to `~/.skillabl8`. Set `SKILLABL8_HOME` or pass `--data-dir` to `demo`, `eval`, `history`, or `report` to use a different directory.
-
-| File | Contents |
-| --- | --- |
-| `runs.sqlite3` | Tasks, inputs, expected results, skill paths, fingerprints, and experiment settings |
-| `<run-id>/trials.jsonl` | Individual answers, requested output files, checks, timings, token counts, and errors |
-| Exported HTML | Aggregates, task IDs, model and skill names, run metadata, and fingerprints. Excludes prompts, raw answers, input and output files, error text, and local paths |
-
-Local records are stored in plain text. Checksums help detect accidental edits. Someone who can rewrite both the database and the trial records can also change the checksums. Review identifiers and names before sharing an HTML report.
-
-## Development
-
-See the [release guide](https://github.com/tsaiggo/skillabl8/blob/main/RELEASING.md) for the GitHub Releases and PyPI publishing workflow.
-
-```sh
-uv run ruff check src tests
-uv run ruff format --check src tests
-uv run pyright
-uv run pytest -q
-uv build
-```
-
-On macOS with Codex CLI and `sandbox-exec` available, run the optional [integration test](https://github.com/tsaiggo/skillabl8/blob/main/tests/test_codex_local.py). It uses the real Codex client, a dummy key, and a local mock Responses service to verify requests, scoring, and storage.
-
-```sh
-SKILLABL8_TEST_CODEX=1 uv run pytest -q tests/test_codex_local.py
-```
+- **Install the CLI** with `uv tool install skillabl8` (Python 3.12+), then run `skillabl8` directly.
+- **Read the results** in the [verdict guide](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#verdicts), including why three wins out of three can still be inconclusive.
+- **Check the boundaries** of [workspace isolation and local storage](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#isolation-and-privacy) before using private tasks.
+- **Contribute** with the [development guide](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#development) or [open an issue](https://github.com/tsaiggo/skillabl8/issues).

@@ -3,10 +3,24 @@
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
+
+from .evaluators import parse_json, python_structure, select_evaluators, validate_json
 
 
 class StrictModel(BaseModel):
@@ -22,9 +36,9 @@ def _check_paths(files: dict[str, str]) -> None:
     for name in files:
         parts = name.split("/")
         if any(not p or p.startswith(".") or p.lower() == "agents.md" for p in parts):
-            raise ValueError(f"Unsafe task file name: {name!r}")
+            raise ValueError("Unsafe task file name")
         if any(c in name for c in ("\\", ":", "\0")):
-            raise ValueError(f"Unsafe task file name: {name!r}")
+            raise ValueError("Unsafe task file name")
     folded = {name.casefold() for name in files}
     if len(folded) != len(files) or any(
         str(parent).casefold() in folded for name in files for parent in PurePosixPath(name).parents
@@ -36,27 +50,49 @@ class Expectations(StrictModel):
     answer: Text | None = None
     contains: list[Text] = Field(default_factory=list)
     files: dict[str, str] = Field(default_factory=dict)
+    json_equals: Annotated[JsonValue, AfterValidator(validate_json)] = None
+    python_ast: Text | None = None
+
+    @field_validator("python_ast")
+    @classmethod
+    def validate_python(cls, value: str | None) -> str | None:
+        if value is not None:
+            python_structure(value)
+        return value
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # An omitted assertion must never turn into an assertion for JSON null on reload.
+        data = handler(self)
+        if "json_equals" not in self.model_fields_set:
+            data.pop("json_equals", None)
+        if self.python_ast is None:
+            data.pop("python_ast", None)
+        return data
 
     @model_validator(mode="after")
     def validate_checks(self) -> Self:
-        if not (self.answer or self.contains or self.files):
-            raise ValueError("Provide answer, contains or files for every task")
+        if not self.evaluators:
+            raise ValueError(
+                "Provide answer, contains, files, json_equals or python_ast for every task"
+            )
         _check_paths(self.files)
         return self
 
+    @property
+    def evaluators(self) -> list[str]:
+        return list(select_evaluators(self))
+
     def grade(self, answer: str, files: dict[str, str | None]) -> dict[str, bool]:
         checks = {}
-        if self.answer is not None:
-            checks["answer"] = answer.strip() == self.answer.strip()
-        for i, phrase in enumerate(self.contains):
-            checks[f"contains[{i}]"] = phrase in answer
-        for name, expected in self.files.items():
-            checks[f"file:{name}"] = files.get(name) == expected
+        for evaluate in select_evaluators(self).values():
+            checks.update(evaluate(answer, files))
         return checks
 
 
 class Task(StrictModel):
     id: Identifier
+    kind: Literal["target", "control"] = "target"
     prompt: Text
     files: dict[str, str] = Field(default_factory=dict)
     expect: Expectations
@@ -66,7 +102,15 @@ class Task(StrictModel):
         _check_paths(self.files)
         return self
 
+    def validate_workspace(self) -> None:
+        # A historical manifest may contain this path. Allow inspection and
+        # regrading, but never hand Codex a task file it treats as instructions.
+        for name in (*self.files, *self.expect.files):
+            if any(part.casefold() == "agents.override.md" for part in name.split("/")):
+                raise ValueError("AGENTS.override.md is reserved for Codex instructions")
+
     def prepare(self, workspace: Path) -> None:
+        self.validate_workspace()
         for name, contents in self.files.items():
             path = workspace / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,9 +149,18 @@ class Suite(StrictModel):
             seen.add(case)
         return self
 
+    def validate_workspace(self) -> None:
+        for task in self.tasks:
+            task.validate_workspace()
+
     @property
     def sha256(self) -> str:
-        canonical = json.dumps(self.model_dump(), sort_keys=True).encode()
+        payload = self.model_dump()
+        # Keep original v1 fingerprints for both implicit and explicit target tasks.
+        for task in payload["tasks"]:
+            if task["kind"] == "target":
+                del task["kind"]
+        canonical = json.dumps(payload, sort_keys=True).encode()
         return hashlib.sha256(canonical).hexdigest()
 
 
@@ -119,5 +172,43 @@ class _UniqueLoader(yaml.SafeLoader):
         return data
 
 
+def _parse_suite(source: str, strict_json: bool) -> Suite:
+    # --save-suite writes JSON regardless of filename. YAML 1.1 would silently
+    # turn JSON exponent notation (e.g. 1e+20) into text.
+    if strict_json or source.lstrip().startswith("{"):
+        try:
+            return Suite.model_validate(parse_json(source))
+        except json.JSONDecodeError:
+            if strict_json:
+                raise
+            # YAML also accepts flow mappings with unquoted keys.
+    return Suite.model_validate(yaml.load(source, Loader=_UniqueLoader))
+
+
 def load_suite(path: Path) -> Suite:
-    return Suite.model_validate(yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueLoader))
+    """Load new tasks without disclosing prompts, answers or user keys in errors."""
+    try:
+        suite = _parse_suite(path.read_text(encoding="utf-8"), path.suffix.lower() == ".json")
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid JSON suite at line {error.lineno}, column {error.colno}"
+        ) from error
+    except yaml.MarkedYAMLError as error:
+        mark = error.problem_mark
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise ValueError(f"Invalid YAML suite{location}") from error
+    except ValidationError as error:
+        # Even with hide_input_in_errors, the field location may be a private key.
+        first = error.errors(include_input=False, include_context=False, include_url=False)[0]
+        loc = first["loc"]
+        where = f" in task {loc[1] + 1}" if len(loc) > 1 and isinstance(loc[1], int) else ""
+        detail = first["type"]
+        raise ValueError(
+            f"Invalid suite{where} ({detail}). Check version, tasks and expectations."
+        ) from error
+    except (yaml.YAMLError, ValueError, RecursionError, OverflowError) as error:
+        if str(error) in {"Duplicate JSON key", "Duplicate YAML key in suite"}:
+            raise
+        raise ValueError("Invalid suite. Check encoding, tasks and expectations.") from error
+    suite.validate_workspace()
+    return suite

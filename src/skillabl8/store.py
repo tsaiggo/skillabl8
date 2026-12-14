@@ -8,17 +8,14 @@ from pathlib import Path
 from statistics import mean
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from .advice import Assessment, assess
 from .agent import Arm
 from .analysis import Pair, Summary, analyze
-from .engine import ARMS, Experiment, Trial
-
-
-class Metrics(BaseModel):
-    elapsed_ms: float | None
-    input_tokens: float | None
-    output_tokens: float | None
+from .decisions import Decision, Metrics, Upgrade, compare_upgrade, decide
+from .engine import ARMS, Experiment, Purpose, Trial
+from .evidence import TaskEvidence
 
 
 class RunInfo(BaseModel):
@@ -29,6 +26,9 @@ class RunInfo(BaseModel):
     skill: str
     skill_sha256: str
     suite_sha256: str
+    suite_source: str = "manual"
+    purpose: Purpose = "eval"
+    candidate_ref: str | None = None
     models: list[str]
 
     @classmethod
@@ -41,16 +41,23 @@ class RunInfo(BaseModel):
             skill=plan.skill.name,
             skill_sha256=plan.skill.sha256,
             suite_sha256=plan.suite.sha256,
+            suite_source=plan.suite_source,
+            purpose=plan.purpose,
+            candidate_ref=plan.candidate_ref,
             models=plan.models,
         )
 
 
 class Report(RunInfo):
+    task_evidence: TaskEvidence | None = None
     status: Literal["complete", "incomplete"]
     expected: int
     recorded: int
     evidence: Path
     summaries: dict[str, Summary]
+    assessments: dict[str, Assessment] = Field(default_factory=dict)
+    decisions: dict[str, Decision] = Field(default_factory=dict)
+    upgrade: Upgrade | None = None
     metrics: dict[str, dict[Arm, Metrics]]
     errors: list[str]
 
@@ -140,6 +147,14 @@ class Store:
             for line in file:
                 digest.update(line)
                 t = Trial.model_validate_json(line)
+                read = t.skill_read == "verified"
+                if (
+                    read != (t.skill_read_evidence is not None)
+                    or read != (t.loaded is True)
+                    or (read and (t.arm != "enabled" or t.visible is not True))
+                    or (t.arm == "baseline" and t.skill_read != "unknown")
+                ):
+                    raise ValueError("Invalid skill read evidence")
                 key = (t.model, t.task_id, t.repeat, t.arm)
                 if (
                     t.model not in plan.models
@@ -182,19 +197,47 @@ class Store:
             if a and b and a.passed is not None and b.passed is not None:
                 complete[model, "baseline"].append(a)
                 complete[model, "enabled"].append(b)
-        summaries = {m: analyze(p) for m, p in pairs.items()}
+        warning = plan.task_evidence.warning if plan.task_evidence else None
         if checksum is None:
-            for summary in summaries.values():
-                summary.verdict = "inconclusive"
-                summary.reason = "Run was not finalized."
-                summary.p_value = None
+            warning = "Run was not finalized."
+        summaries = {m: analyze(p, withhold=warning) for m, p in pairs.items()}
+        assessments = {
+            m: assess(
+                plan.suite,
+                pairs[m],
+                complete[m, "enabled"],
+                finalized=checksum is not None,
+                synthetic=plan.agent == "demo",
+                evidence=plan.task_evidence,
+            )
+            for m in plan.models
+        }
+        metrics: dict[str, dict[Arm, Metrics]] = {
+            m: {a: _metrics(complete[m, a]) for a in ARMS} for m in plan.models
+        }
+        decisions = {
+            m: decide(
+                plan.purpose,
+                assessments[m],
+                metrics[m],
+                complete=checksum is not None and not summaries[m].incomplete_pairs,
+            )
+            for m in plan.models
+            if plan.purpose != "eval" and plan.agent != "demo"
+        }
         return Report(
             **RunInfo.from_plan(plan).model_dump(),
+            task_evidence=plan.task_evidence,
             status="incomplete" if errors else "complete",
             expected=plan.count,
             recorded=len(actual),
             evidence=path,
             summaries=summaries,
+            assessments=assessments,
+            decisions=decisions,
+            upgrade=compare_upgrade(plan.models, decisions, complete=not errors)
+            if plan.purpose == "upgrade" and decisions
+            else None,
             errors=errors,
-            metrics={m: {a: _metrics(complete[m, a]) for a in ARMS} for m in plan.models},
+            metrics=metrics,
         )

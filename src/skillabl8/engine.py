@@ -9,15 +9,18 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from typing import Literal, Self
 from uuid import uuid4
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
-from .agent import Agent, Arm, Completion
+from .agent import Agent, Arm, Completion, SkillRead, SkillReadEvidence
+from .evidence import TaskEvidence
 from .skills import Skill, copy_skill
 from .suite import StrictModel, Suite, Task
 
 ARMS: tuple[Arm, Arm] = ("baseline", "enabled")
+type Purpose = Literal["eval", "try", "audit", "upgrade"]
 
 
 class Experiment(StrictModel):
@@ -25,6 +28,12 @@ class Experiment(StrictModel):
     created: datetime = Field(default_factory=lambda: datetime.now(UTC))
     skill: Skill
     suite: Suite
+    suite_source: str = "manual"
+    # Older manifests do not contain these checks. Never reconstruct them from
+    # a skill that may have been edited, removed, or downloaded temporarily.
+    task_evidence: TaskEvidence | None = None
+    purpose: Purpose = "eval"
+    candidate_ref: str | None = None
     agent: str
     agent_version: str
     models: list[str] = Field(min_length=1)
@@ -41,6 +50,14 @@ class Experiment(StrictModel):
             raise ValueError("Duplicate model. Use --runs for repeats.")
         return names
 
+    @model_validator(mode="after")
+    def check_purpose(self) -> Self:
+        if self.purpose == "upgrade" and len(self.models) != 2:
+            raise ValueError("Upgrade requires an ordered pair of models")
+        if self.candidate_ref is not None and self.purpose != "try":
+            raise ValueError("Only a candidate trial may specify a source")
+        return self
+
     def pairs(self) -> Iterator[tuple[str, Task, int]]:
         return itertools.product(self.models, self.suite.tasks, range(1, self.runs + 1))
 
@@ -56,6 +73,8 @@ class Trial(StrictModel):
     arm: Arm
     visible: bool | None = None
     loaded: bool | None = None
+    skill_read: SkillRead = "unknown"
+    skill_read_evidence: SkillReadEvidence | None = None
     elapsed_ms: int | None = Field(default=None, ge=0)
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
@@ -100,6 +119,16 @@ async def _trial(
             async with asyncio.timeout(plan.timeout):
                 result: Completion = await agent.run(base, task, model)
             record.elapsed_ms = round(1000 * (perf_counter() - start))
+            verified = result.skill_read == "verified"
+            if verified != (result.skill_read_evidence is not None) or (
+                verified and arm == "baseline"
+            ):
+                record.visible = None
+                raise ValueError("Inconsistent target skill read evidence")
+            if arm == "enabled":
+                record.skill_read = result.skill_read
+                record.skill_read_evidence = result.skill_read_evidence
+                record.loaded = True if verified else None
             record.answer = result.answer
             record.input_tokens = result.input_tokens
             record.output_tokens = result.output_tokens

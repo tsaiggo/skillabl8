@@ -1,7 +1,7 @@
 [project]
 name = "skillabl8"
-version = "0.1.0"
-description = "Run paired trials to find out which agent skills still help after a model upgrade."
+version = "0.2.0"
+description = "Test agent skills before installing and decide which to keep when your model changes."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

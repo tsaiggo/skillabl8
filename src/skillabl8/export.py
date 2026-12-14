@@ -21,6 +21,20 @@ _PUBLIC_FIELDS = {
     "summaries",
     "metrics",
 }
+_PUBLIC_DECISION = {
+    "action",
+    "reason",
+    "effect",
+    "target_delta",
+    "tokens_delta",
+    "latency_delta_ms",
+    "verified_reads",
+    "unknown_reads",
+    "not_observed_reads",
+    "model_delivery",
+    "target_pairs",
+}
+_PUBLIC_UPGRADE = {"from_model", "to_model", "action", "reason", "change"}
 
 
 def export_html(report: Report, destination: Path) -> Path:
@@ -29,6 +43,17 @@ def export_html(report: Report, destination: Path) -> Path:
         raise ValueError("Choose an .html or .htm file for the report")
     template = files("skillabl8").joinpath("report.html").read_text(encoding="utf-8")
     data = report.model_dump(mode="json", include=_PUBLIC_FIELDS)
+    if report.agent != "demo":
+        data.update(
+            report.model_dump(
+                mode="json",
+                include={
+                    "purpose": True,
+                    "decisions": {"__all__": _PUBLIC_DECISION},
+                    "upgrade": _PUBLIC_UPGRADE,
+                },
+            )
+        )
     # Script elements are parsed as raw text even with type=application/json.
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     page = template.replace("/*SKILLABL8_DATA*/", payload)

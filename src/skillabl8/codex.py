@@ -8,12 +8,16 @@ import signal
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from importlib.metadata import version
 from pathlib import Path
 
 from .agent import Arm, Completion
+from .codex_trace import ManifestTrace
+from .policy import implicit_issue
 from .skills import Skill
 from .suite import Task
 
+_MANIFEST = Path(".agents/skills/target/SKILL.md")
 CONFIG = """\
 cli_auth_credentials_store = "file"
 check_for_update_on_startup = false
@@ -95,7 +99,7 @@ def verify_inventory(result: dict, cwd: Path, skill: Skill, arm: Arm) -> None:
         if skills:
             raise ValueError("Baseline contaminated: Codex found unexpected skills")
         return
-    expected = cwd / ".agents" / "skills" / "target" / "SKILL.md"
+    expected = cwd / _MANIFEST
     if (
         len(skills) != 1
         or skills[0].get("enabled") is not True
@@ -119,6 +123,10 @@ class Codex:
         self.version = version.stdout.strip()
 
     async def check(self, base: Path, skill: Skill, arm: Arm) -> None:
+        # skills/list can mark an explicit-only skill enabled even though no
+        # ordinary task prompt will advertise it to the model.
+        if issue := implicit_issue(skill):
+            raise ValueError(issue)
         cwd = base / "work"
         env = isolated_env(base)
         (base / "codex/config.toml").write_text(CONFIG, encoding="utf-8")
@@ -126,7 +134,7 @@ class Codex:
             {
                 "method": "initialize",
                 "id": 1,
-                "params": {"clientInfo": {"name": "skillabl8", "version": "0.1.0"}},
+                "params": {"clientInfo": {"name": "skillabl8", "version": version("skillabl8")}},
             },
             {"method": "initialized", "params": {}},
             {"method": "skills/list", "id": 2, "params": {"cwds": [str(cwd)], "forceReload": True}},
@@ -165,25 +173,32 @@ class Codex:
             "never",
             "-",
         ]
-        async with _process(args, base / "work", env) as proc:
+        cwd = base / "work"
+        manifest = cwd / _MANIFEST
+        trace = ManifestTrace(manifest) if manifest.is_file() else None
+        async with _process(args, cwd, env) as proc:
             assert proc.stdin and proc.stdout
             proc.stdin.write(task.prompt.encode())
             await proc.stdin.drain()
             proc.stdin.close()
-            result = await read_events(proc.stdout)
+            result = await read_events(proc.stdout, trace=trace)
             if await proc.wait() != 0:
                 raise ValueError("codex exec exited unsuccessfully")
             return result
 
 
-async def read_events(lines: AsyncIterator[bytes]) -> Completion:
+async def read_events(
+    lines: AsyncIterator[bytes], *, trace: ManifestTrace | None = None
+) -> Completion:
     """Accept a single completed turn. Never grade partial messages or terminal errors."""
     last = None
     usage = None
     async for line in lines:
         event = _event(line)
+        if trace is not None:
+            trace.observe(event)
         kind = event.get("type")
-        if kind in {"error", "turn.failed"}:
+        if kind in ("error", "turn.failed"):
             raise ValueError(f"Codex {kind}. Check credentials, model and network.")
         if kind == "item.completed":
             item = event.get("item")
@@ -201,8 +216,11 @@ async def read_events(lines: AsyncIterator[bytes]) -> Completion:
                 raise ValueError("Malformed token usage")
     if usage is None or not isinstance(last, str) or not last.strip():
         raise ValueError("Codex returned no completed turn with a final message")
+    skill_read = trace.result if trace is not None else "unknown"
     return Completion(
         answer=last,
         input_tokens=usage.get("input_tokens"),
         output_tokens=usage.get("output_tokens"),
+        skill_read=skill_read,
+        skill_read_evidence=trace.evidence if trace is not None else None,
     )

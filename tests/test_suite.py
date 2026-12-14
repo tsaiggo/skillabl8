@@ -127,3 +127,61 @@ def test_invalid_output_is_not_a_grading_result(tmp_path: Path, data: bytes) -> 
     (tmp_path / "result").write_bytes(data)
     with pytest.raises(ValueError):
         task.collect(tmp_path)
+
+
+def test_original_fingerprints_and_check_keys_are_stable() -> None:
+    legacy = (
+        '{"version":1,"tasks":[{"id":"format-1","prompt":"Format this","files":{},'
+        '"expect":{"answer":"done","contains":[],"files":{}}}]}'
+    )
+    original = Suite.model_validate_json(legacy)
+    assert original.sha256 == "c284b051aa65234d83103527ddb9a7efc57af9d2b7b205e9f391d963e7d8191a"
+    assert original.tasks[0].kind == "target"
+    assert original.tasks[0].expect.grade(" done ", {}) == {"answer": True}
+    explicit = Suite.model_validate({"version": 1, "tasks": [{**CASE, "kind": "target"}]})
+    assert explicit.sha256 == original.sha256
+    assert Suite.model_validate_json(explicit.model_dump_json()).sha256 == original.sha256
+
+
+def test_task_kind_and_evaluators_change_the_fingerprint() -> None:
+    def suite(**fields) -> Suite:
+        return Suite.model_validate({"version": 1, "tasks": [{**CASE, **fields}]})
+
+    cases = [
+        suite(),
+        suite(kind="control"),
+        suite(expect={"answer": "done", "json_equals": None}),
+        suite(expect={"json_equals": {"code": 1}}),
+        suite(expect={"json_equals": {"code": True}}),
+        suite(expect={"python_ast": "x=1"}),
+        suite(expect={"python_ast": "x=2"}),
+    ]
+    assert len({case.sha256 for case in cases}) == len(cases)
+    for case in cases:
+        assert Suite.model_validate_json(case.model_dump_json()).sha256 == case.sha256
+    with pytest.raises(ValidationError):
+        suite(kind="other")
+
+
+def test_control_cannot_duplicate_a_target() -> None:
+    with pytest.raises(ValidationError, match="Duplicate task input"):
+        Suite.model_validate(
+            {"version": 1, "tasks": [CASE, {**CASE, "id": "extra", "kind": "control"}]}
+        )
+
+
+def test_json_suite_preserves_exponents_and_rejects_duplicate_reference_keys(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "suite.json"
+    source = (
+        '{"version":1,"tasks":[{"id":"data","prompt":"Format this",'
+        '"expect":{"json_equals":{"amount":1e+20}}}]}'
+    )
+    path.write_text(source, encoding="utf-8")
+    expect = load_suite(path).tasks[0].expect
+    assert expect.grade('{"amount": 1e20}', {}) == {"json_equals": True}
+    assert expect.grade('{"amount": "1e+20"}', {}) == {"json_equals": False}
+    path.write_text(source.replace("1e+20", '1e+20,"amount":2'), encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        load_suite(path)

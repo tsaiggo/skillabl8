@@ -69,7 +69,7 @@ def _decision(
     return "inconclusive", "Task direction and mean pass-rate change disagree.", p
 
 
-def analyze(pairs: list[Pair]) -> Summary:
+def analyze(pairs: list[Pair], *, withhold: str | None = None) -> Summary:
     """Count pair outcomes and weight tasks equally regardless of repeat count.
 
     Each task contributes the sign of its mean paired difference. The exact
@@ -106,7 +106,10 @@ def analyze(pairs: list[Pair]) -> Summary:
         base = mean(Fraction(baseline[t], n) for t, n in counts.items())
         skill = mean(Fraction(enabled[t], n) for t, n in counts.items())
         baseline_rate, enabled_rate, delta = float(base), float(skill), float(skill - base)
-    verdict, reason, p_value = _decision(task_wins, task_losses, delta, incomplete)
+    if withhold:
+        verdict, reason, p_value = "inconclusive", withhold, None
+    else:
+        verdict, reason, p_value = _decision(task_wins, task_losses, delta, incomplete)
     return Summary(
         tasks=len(planned),
         per_task={

@@ -17,10 +17,23 @@ from rich.text import Text
 from typer.core import TyperArgument, TyperCommand, TyperGroup
 
 from .agent import Agent
+from .audit import (
+    AuditReport,
+    Candidate,
+    prepare,
+    prepare_try,
+    run_audit,
+    save_plan,
+    save_suite,
+    summarize,
+)
+from .candidates import candidate_skill
 from .codex import Codex
 from .demo import EXAMPLE, Demo, comparison
 from .engine import Experiment, Trial, execute, preflight
+from .evidence import classify_tasks
 from .export import export_html
+from .isolation import check_suite_location
 from .skills import default_roots, resolve_skill, scan
 from .store import Report, Store
 from .suite import load_suite
@@ -89,7 +102,7 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_show_locals=False,
-    help="Compare model performance with and without a local skill.",
+    help="Decide which skills to install, keep or remove for each model.",
 )
 DataDir = Annotated[
     Path, typer.Option("--data-dir", metavar="DIR", envvar="SKILLABL8_HOME", help="Run storage.")
@@ -219,6 +232,212 @@ def _run(
     _display(store.report(plan.id), as_json, html=html)
 
 
+Models = Annotated[
+    list[str] | None,
+    typer.Option("--model", "-m", metavar="ID", help="Model to test. Repeat for more."),
+]
+Run = Annotated[bool, typer.Option("--run", help="Allow paid trials on trusted inputs.")]
+DryRun = Annotated[
+    bool, typer.Option("--dry-run", help="Verify Codex isolation without inference.")
+]
+Details = Annotated[
+    bool, typer.Option("--details", help="Show skipped skills and per-task evidence.")
+]
+Runs = Annotated[int, typer.Option(min=1, metavar="N", help="Repeats per task and model.")]
+MaxTrials = Annotated[
+    int, typer.Option(min=1, metavar="N", help="Limit total agent executions across both arms.")
+]
+Jobs = Annotated[int, typer.Option(min=1, metavar="N", help="Concurrent pairs per skill.")]
+Timeout = Annotated[int, typer.Option(min=1, metavar="SEC", help="Seconds per Codex execution.")]
+
+
+def _validate_mode(models: list[str], run: bool, dry_run: bool, output: Path | None) -> None:
+    if run and (dry_run or output):
+        raise ValueError("Use --run separately from --dry-run and saving a plan or suite")
+    if run and not models:
+        raise ValueError("Select a model with --model before using --run")
+    Experiment.unique_models(models)
+
+
+def _finish_audit(
+    report: AuditReport,
+    candidates: list[Candidate],
+    *,
+    max_trials: int,
+    jobs: int,
+    timeout: int,
+    data_dir: Path,
+    as_json: bool,
+    details: bool,
+) -> None:
+    if report.mode != "plan" and report.trials_per_model:
+        if report.mode == "run":
+            if report.planned_trials and report.planned_trials > max_trials:
+                raise ValueError(
+                    f"Planned {report.planned_trials} trials exceed --max-trials {max_trials}. "
+                    "Reduce the scope or explicitly raise the limit."
+                )
+            if not os.getenv("CODEX_API_KEY", "").strip():
+                raise ValueError("Set CODEX_API_KEY for live trials or omit --run to plan locally")
+        asyncio.run(
+            run_audit(
+                report,
+                candidates,
+                Codex(),
+                Store(data_dir),
+                jobs=jobs,
+                trial_timeout=timeout,
+                progress=None if as_json else Terminal(stderr=True).line,
+            )
+        )
+    if as_json:
+        typer.echo(report.model_dump_json())
+    else:
+        Terminal().audit(report, details=details)
+    if report.failed:
+        raise typer.Exit(1)
+
+
+@app.command(
+    "try", cls=Command, short_help="Test a local or public GitHub skill before installing."
+)
+def try_skill(
+    source: Annotated[
+        str,
+        typer.Argument(
+            metavar="SOURCE", help="Directory, SKILL.md or github:owner/repo[/path][@ref]."
+        ),
+    ],
+    model: Models = None,
+    suite: Annotated[
+        Path | None,
+        typer.Option(
+            "--suite", "-s", metavar="FILE", help="Use a reviewed suite with targets and controls."
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-suite",
+            metavar="FILE",
+            help="Save the proposed tasks and checks as private JSON.",
+        ),
+    ] = None,
+    sha256: Annotated[
+        str | None,
+        typer.Option("--sha256", metavar="HASH", help="Require the reviewed skill package hash."),
+    ] = None,
+    run: Run = False,
+    dry_run: DryRun = False,
+    details: Details = False,
+    runs: Runs = 1,
+    max_trials: MaxTrials = 100,
+    jobs: Jobs = 1,
+    timeout: Timeout = 180,
+    data_dir: DataDir = DEFAULT_DIR,
+    as_json: JsonFlag = False,
+) -> None:
+    """Plan a trial without installation. GitHub sources download an archive. Only --run calls a model."""
+    with _errors():
+        models = model or []
+        _validate_mode(models, run, dry_run, output)
+        tasks = load_suite(suite.expanduser()) if suite else None
+        with candidate_skill(source) as skill:
+            if sha256 is not None and skill.sha256 != sha256.lower():
+                raise ValueError("Skill hash mismatch. Review the candidate again.")
+            ref = source if source.startswith("github:") else None
+            candidate = prepare_try(skill, tasks, ref, suite_path=suite)
+            report = summarize(
+                [candidate], [], models, runs, run=run, dry_run=dry_run, purpose="try"
+            )
+            if output is not None:
+                report.saved_suite = save_suite(output, candidate)
+            _finish_audit(
+                report,
+                [candidate],
+                max_trials=max_trials,
+                jobs=jobs,
+                timeout=timeout,
+                data_dir=data_dir,
+                as_json=as_json,
+                details=details,
+            )
+
+
+@app.command(
+    "audit", cls=Command, short_help="Check installed skills or compare --from and --to models."
+)
+def audit(
+    roots: Annotated[
+        list[Path] | None, typer.Argument(metavar="DIR", help="Skill directories or collections.")
+    ] = None,
+    plan: Annotated[
+        Path | None, typer.Option("--plan", metavar="FILE", help="Reuse a reviewed JSON plan.")
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-plan",
+            metavar="FILE",
+            help="Write tasks and answers to a new private JSON file.",
+        ),
+    ] = None,
+    model: Models = None,
+    from_model: Annotated[
+        str | None,
+        typer.Option("--from", metavar="ID", help="Previous model for an upgrade check."),
+    ] = None,
+    to_model: Annotated[
+        str | None,
+        typer.Option("--to", metavar="ID", help="New model for the same tasks and skills."),
+    ] = None,
+    run: Run = False,
+    dry_run: DryRun = False,
+    details: Details = False,
+    runs: Runs = 1,
+    max_trials: MaxTrials = 100,
+    jobs: Jobs = 1,
+    timeout: Timeout = 180,
+    data_dir: DataDir = DEFAULT_DIR,
+    as_json: JsonFlag = False,
+) -> None:
+    """Plan a skill audit locally. Paid runs require --run and explicit directories or --plan."""
+    with _errors():
+        if plan and roots:
+            raise ValueError("Choose directories or --plan")
+        models = model or []
+        upgrade = from_model is not None or to_model is not None
+        if upgrade:
+            if not from_model or not to_model or from_model == to_model or model:
+                raise ValueError("Use --from and --to with two distinct model IDs, without --model")
+            models = [from_model, to_model]
+        _validate_mode(models, run, dry_run, output)
+        if run and not (plan or roots):
+            raise ValueError("--run requires explicit directories or --plan")
+        candidates, warnings = prepare(roots or default_roots(), plan)
+        report = summarize(
+            candidates,
+            warnings,
+            models,
+            runs,
+            run=run,
+            dry_run=dry_run,
+            purpose="upgrade" if upgrade else "audit",
+        )
+        if output is not None:
+            report.saved_plan = save_plan(output, candidates)
+        _finish_audit(
+            report,
+            candidates,
+            max_trials=max_trials,
+            jobs=jobs,
+            timeout=timeout,
+            data_dir=data_dir,
+            as_json=as_json,
+            details=details,
+        )
+
+
 @app.command("eval", cls=Command, short_help="Run paired Codex trials on one or more models.")
 def evaluate(
     skill: Annotated[
@@ -244,12 +463,15 @@ def evaluate(
 ) -> None:
     """Run paired Codex trials. Live runs use an API key and may incur charges."""
     with _errors():
-        tasks = load_suite(suite)
+        tasks = load_suite(suite.expanduser())
         selected = resolve_skill(skill, default_roots())
+        check_suite_location(selected, tasks, suite)
+        evidence = classify_tasks(selected, tasks)
         agent = Codex()
         plan = Experiment(
             skill=selected,
             suite=tasks,
+            task_evidence=evidence,
             agent=agent.name,
             agent_version=agent.version,
             models=model,
