@@ -48,9 +48,10 @@ uvx skillabl8 eval --help
 ```sh
 uvx skillabl8 demo
 uvx skillabl8 demo --compare
+uv run skillabl8 demo --workbench --html workbench.html
 ```
 
-`demo` 用固定的模拟回答跑三道题。加上 `--compare`，三个虚构模型会分别在 [12 道题](../src/skillabl8/example/comparison.yaml)上各做三次配对测试，共模拟执行 216 次。安装依赖后即可离线运行。耗时反映本机运行模拟程序的时间，多模型示例中的 Token 用量也是模拟数据。
+`demo` 用固定的模拟回答跑三道题。加上 `--compare`，三个虚构模型会分别在 [12 道题](../src/skillabl8/example/comparison.yaml)上各做三次配对测试，共模拟执行 216 次。加上 `--workbench`，会在本地写入覆盖全部六大主赛道（`knowledge`、`workflow`、`visual`、`prose`、`tooling`、`meta`）与一组 `v1 → v2` 对比的 7 条模拟实验，可直接配合 `skillabl8 ui` 或 `--html` 离线浏览完整矩阵。安装依赖后即可离线运行。耗时反映本机运行模拟程序的时间，多模型示例中的 Token 用量也是模拟数据。
 
 ## 查找技能
 
@@ -100,7 +101,7 @@ uv run skillabl8 scan ./unslop --json
 uv run skillabl8 try ./unslop --benchmark auto --save-suite proposed.json
 ```
 
-`scan --json` 中的 `capabilities` 是根据清单推断的能力标签，一个 Skill 可以同时匹配写作、编辑、去除 AI 腔等能力。`suggested_benchmarks` 列出建议题库。需显式传 `--benchmark auto` 才会自动选库，不能同时指定题库名。找不到合适题库时，请查看原因，工具不会悄悄换成 Skill 自带的示例。
+`scan --json` 会为每个 Skill 输出一级评测主赛道 `track`（`knowledge`、`workflow`、`visual`、`prose`、`tooling`、`meta`）、匹配的 `tracks`、细分能力标签 `capabilities` 与 `suggested_benchmarks`。可在 `scan` 或 `audit` 上加 `--track 赛道名` 按类别筛选（例如模型升级后执行 `skillabl8 audit --track knowledge` 优先排查最容易被内化的框架规范类 Skill）。需显式传 `--benchmark auto` 才会自动选库，不能同时指定题库名。找不到合适题库时，请查看原因，工具不会悄悄换成 Skill 自带的示例。
 
 | 题库 | 测什么 | 如何评分 |
 | --- | --- | --- |
