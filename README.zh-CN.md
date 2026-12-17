@@ -78,6 +78,10 @@ uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan edi
 
 两个 Skill 各做相同的 6 道改写题和 2 道干扰题。改客服邮件时，能不能把「周五前告知进度」说清楚，**又不承诺周五修好**？要求照录原话时，能不能忍住不改？每个 Skill 分别与无 Skill 的基线对照。你可以亲自盲评，也可以请模型裁判。写作评分供你判断，自动建议仍是**复查**。
 
+- **多 Agent 与多厂商模型（`--agent`、`--provider`）。** 支持 Codex CLI（默认 `--agent codex`）、Claude Code（`--agent claude`）以及直连多厂商 API（`--agent api`），覆盖 OpenAI、Anthropic（`anthropic:...`）、Gemini（`gemini:...`）及 OpenAI 兼容网关（`--provider openai-compat --base-url ...`）；LLM 裁判同样支持跨家族异构模型与 `--retries`。
+- **四态结论与「已内化冗余（`retire`）」。** 除 `install`/`keep`、`remove`、`review` 外，当模型基线通过率已 ≥85%、完整读取 Skill 且无增益时，明确给出 `retire`（附 `confidence` 与 `evidence_basis`），直指已被新模型内化的 Skill；公共主观/视觉题经人工盲评或无重合跨家族裁判完整评分后，也可产出带置信度标签的建议。
+- **实测容错与显式依赖确认。** `eval --resume RUN_ID` 支持复用已完成配对断点续跑，`--retries N` 仅对 429/5xx/超时退避重试，`--max-tokens N` 控制 Token 上限，`--allow-external` 支持对带外部/工具声明的 Skill 显式确认后评测；视觉渲染同时支持 macOS/Linux 管道与 Windows 回环 CDP。
+
 [按能力选择和组合题库](docs/guide.zh-CN.md#公共基准题库)，查看哪些能自动判分、哪些走文本盲评，以及哪些通过本地隔离无头浏览器渲染 390 px / 1440 px 截图进行视觉盲评（`frontend`）。
 
 ## 生成独立题集

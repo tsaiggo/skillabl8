@@ -78,6 +78,10 @@ uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan edi
 
 Both skills get the same six editing tasks and two controls. Can each one make a repair email clearer **without promising a repair by Friday**? Can it leave a transcript alone? Each skill runs separately against a no-skill baseline. Review the answers blind by hand or with an optional model judge. These ratings inform your choice and keep the automatic recommendation at **review**.
 
+- **Multi-agent & multi-vendor (`--agent`, `--provider`).** Test with Codex CLI (`--agent codex`, default), Claude Code (`--agent claude`), or direct HTTPS APIs (`--agent api`) across OpenAI, Anthropic (`anthropic:...`), Gemini (`gemini:...`), and OpenAI-compatible gateways (`--provider openai-compat --base-url ...`). Judge models also support cross-family vendors and `--retries`.
+- **Four-state decisions & internalization (`retire`).** In addition to `install`/`keep`, `remove`, and `review`, SkillAbl8 reports `retire` (with `confidence` and `evidence_basis`) when a model already passes ≥85% of targets at baseline with verified reads and no lift—flagging skills the new model has internalized. Calibrated human reviews and non-overlapping cross-family LLM judges can emit confidence-labeled decisions for shared qualitative/visual packs.
+- **Resilience & opt-in dependencies.** Use `--resume RUN_ID` on `eval`, `--retries N` for transient 429/5xx/timeouts, `--max-tokens N` to cap spend, and `--allow-external` to explicitly opt into testing a skill with detected external/tool dependencies on a reviewed suite. Visual rendering uses isolated CDP pipes on macOS/Linux and loopback WebSocket CDP on Windows.
+
 [Choose and combine benchmarks](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#shared-benchmarks) for local checks, text blind review, or local headless Chromium visual review (`frontend` at 390 px and 1440 px).
 
 ## Generate independent cases

@@ -115,8 +115,8 @@ uv run skillabl8 try ./unslop --benchmark writing --benchmark humanizing --save-
 
 - **冻结题集。** 文件保存在 Skill 目录外。题集里的 `benchmark.assignments` 记录每道公共题来自哪个题库，`benchmark.rubrics` 记录盲评标准和干扰题标记。核对各题集的 `benchmark.checksum`，确认公共题目和评分标准一致。用 `--author-evals` 追加的[作者题](#作者题集)不计入这个校验和。
 - **复用文件。** 审阅后去掉选题参数，改用 `audit --plan editors.json` 或 `try ./unslop --suite prose.json`。`--benchmark` 不能与 `--plan` 或 `--suite` 同用。[自动生成的题集](#生成独立题集)仍与原 Skill 绑定。
-- **查看证据。** [实际运行](#本地体检)后，用 `report RUN_ID --json` 查看 `benchmark_results[模型名][题库名].targets` 和 `.controls`。开放题等待[人工盲评](#人工盲评)或[模型裁判](#可选的模型裁判)，待评不算失败。只有符合条件、可自动判分的独立题才参与[去留判断](#哪些证据可以用于决策)。只测写作时，评完仍建议 `review`。
-- **视觉渲染与评分（`frontend`）。** 无外部运行依赖的前端设计 Skill 可直接使用 `--benchmark frontend`（或 `--benchmark auto`）。Agent 答题阶段不会执行候选 HTML。在导出盲评表（`--review-out`）或运行视觉裁判（`judge --run`）时，SkillAbl8 会在隔离、禁用脚本且阻断外网的无头 Chromium 浏览器（自动发现本机 Chrome/Chromium/Edge，或通过 `SKILLABL8_BROWSER` 指定）中按 `390×844` 与 `1440×900` 渲染每个单文件 HTML，采集 PNG 截图与布局诊断（水平溢出、元素裁剪、重叠、被拦截的外部请求数）。视觉评分仅作描述性参考，不会触发安装或卸载建议。选库不能绕过运行环境检查。
+- **查看证据。** [实际运行](#本地体检)后，用 `report RUN_ID --json` 查看 `benchmark_results[模型名][题库名].targets` 和 `.controls`。开放题等待[人工盲评](#人工盲评)或[模型裁判](#可选的模型裁判)，待评不算失败。当公共写作或视觉题库的全部配对由人工盲评（`--review-in`）或无重合的跨模型家族 LLM 裁判（`--judge-in`）评完后，SkillAbl8 会附带 `confidence`（≥6 道目标题为 `medium`，3–5 道为 `low`）和 `evidence_basis` 输出明确建议。纯作者题集和同模型裁判重合仍固定为 `review`。
+- **视觉渲染与评分（`frontend`）。** 无外部运行依赖（或显式加 `--allow-external`）的前端设计 Skill 可直接使用 `--benchmark frontend`（或 `--benchmark auto`）。Agent 答题阶段不会执行候选 HTML。在导出盲评表（`--review-out`）或运行视觉裁判（`judge --run`）时，SkillAbl8 会在隔离、禁用脚本且阻断外网的无头 Chromium 浏览器（自动发现本机 Chrome/Chromium/Edge，或通过 `SKILLABL8_BROWSER` 指定；POSIX 使用零端口 `--remote-debugging-pipe`，Windows 使用本地回环 `127.0.0.1` CDP WebSocket）中按 `390×844` 与 `1440×900` 渲染每个单文件 HTML，采集 PNG 截图与布局诊断（水平溢出、元素裁剪、重叠、被拦截的外部请求数）。选库不能绕过 `allow_implicit_invocation: false`。
 
 公共题库对各个 Skill 使用同一组英文题。自动选择写作题需要识别到编辑能力。只声明能创作文章的 Skill，可以审阅题目后显式指定 `--benchmark writing`。
 
@@ -278,7 +278,7 @@ uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --json
 
 可先用 `uv run skillabl8 report "$RUN_ID" --review-out blind.json` 在本地查看将要发送的题目和回答。请妥善保管这份文件。
 
-**下一条命令可能产生费用。** 它使用 `CODEX_API_KEY` 直接请求 OpenAI Responses API。发送的案例数据仅含题面、声明的输入、评分标准和两份回答。文本本身可能透露身份或秘密。发送前请检查内容并确认信任服务方。选择一个新文件私密保存裁判结果。
+**下一条命令可能产生费用。** 默认使用 `CODEX_API_KEY`（或 `OPENAI_API_KEY`）直接请求 OpenAI Responses API；也可以通过 `--provider openai|anthropic|gemini|openai-compat`（或模型前缀 `anthropic:...`、`gemini:...`、`compat:...`，兼容网关可配 `--base-url`）切换到 Anthropic（`ANTHROPIC_API_KEY`）、Gemini（`GEMINI_API_KEY`/`GOOGLE_API_KEY`）或兼容网关。加 `--retries N` 可在遇到 429/5xx 或超时等瞬态错误时有上限退避重试。发送的案例数据仅含题面、声明的输入、评分标准和两份回答。文本本身可能透露身份或秘密。发送前请检查内容并确认信任服务方。选择一个新文件私密保存裁判结果。
 
 ```sh
 uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --run -o judge.json
@@ -326,7 +326,7 @@ uvx skillabl8 audit --plan plan.json --from "$OLD_MODEL" --to "$NEW_MODEL" --dry
 | --- | --- |
 | `ready` | 检查题目是否代表真实工作。独立题集至少含一道相近的干扰题。[只测作者题](#作者题集)时允许没有干扰题。 |
 | `needs_suite` | 缺少可靠的标准答案。将计划中的 `suite: null` 替换为 JSON 格式的[版本 1 题集](#编写题集)，至少各有一道目标题和干扰题。 |
-| `unsupported` | 可能依赖外部服务、脚本、浏览器、凭据，或清单无法读取、文件过大。查看具体原因。编辑计划不能绕过这项检查。 |
+| `unsupported` | 结构化外部依赖标签（`mcp_tool`、`credentials`、`browser_automation`、`external_service`、`local_scripts`、`external_cli`）、`allow_implicit_invocation: false`，或清单无法读取、文件过大。可查看 `dependencies` 和具体原因。若只是可选外部工具引用，可显式传入 `--allow-external` 继续评测；`allow_implicit_invocation: false` 不可绕过。 |
 | `skipped` | 计划中将自动生成的题集设成了 `null`，本次跳过。 |
 
 **未指定题集、公共题库或作者题时，默认如何出题？** 本地生成器读取不超过 256 KiB 的 `SKILL.md`，可回放最多 12 组明确的输入输出、两列表格或路由映射。输出支持短答案、JSON 对象或数组。回放只能说明示例本身的表现，建议再补未出现过的案例。内置题集覆盖 CSV 转 JSON、挑选能暴露缺陷的测试输入、诊断 Python 小片段中的错误、按明确要求重构 Python。每组 6 道目标题、1 道干扰题。描述和标题匹配可能有误，短代码诊断无法代表完整的仓库评审。开放式写作可以选用[公共基准题库](#公共基准题库)，视觉质量和实际接入外部服务需要另行评测。
@@ -355,9 +355,9 @@ uvx skillabl8 report RUN_ID --details
 
 实测后，先看 `try --json` 或 `audit --json` 中的 `skills[].decisions[模型名]`。
 
-- **任务效果。** `effect` 分为改善（`beneficial`）、退步（`harmful`）和方向不明确（`inconclusive`）。`target_delta` 表示符合条件的新目标题在启用 Skill 后的通过率变化，统计时不按读取情况筛选。
-- **读取证据。** `verified_reads`、`unknown_reads` 和 `not_observed_reads` 分别统计已核实、无法确认和未观察到读取的次数，只计入这些新题完整配对中的启用组。当前 Codex 适配器的 `model_delivery` 始终为 `unknown`。
-- **行动建议。** `action` 和 `reason` 综合考虑题目质量、干扰题表现和读取证据。例如，某道目标题从通过变为失败，但无法核实该次读取。即使整体 `effect` 为 `harmful`，`action` 仍是 `review`。
+- **任务效果。** `effect` 分为改善（`beneficial`）、退步（`harmful`）、已内化冗余（`redundant`，高基线平局且读取已核实）和方向不明确（`inconclusive`）。`target_delta` 表示符合条件的新目标题在启用 Skill 后的通过率变化，统计时不按读取情况筛选。
+- **读取证据。** `verified_reads`、`partial_reads`、`unknown_reads` 和 `not_observed_reads` 分别统计已核实、部分读取、无法确认和未触发读取的次数，只计入这些新题完整配对中的启用组。
+- **行动建议与置信度。** `action`（候选为 `install`/`skip`/`review`；已安装为 `keep`/`retire`/`remove`/`review`）、`confidence`（`high`/`medium`/`low`）、`evidence_basis`（`objective`/`human_review`/`llm_judge`/`none`）、`internalized` 和 `reason` 综合考虑题目质量、干扰题表现和读取证据。例如，某道目标题从通过变为失败，但无法核实该次读取，即使整体 `effect` 为 `harmful`，`action` 仍是 `review`。
 
 报告还会给出平均每次执行的总 Token 数（输入加输出）和耗时（毫秒）变化。统计覆盖完整配对，含干扰题。混合计划中的作者题计入执行预算，但不参与这些平均值的计算。缺失的指标记为未知。
 
@@ -365,9 +365,10 @@ uvx skillabl8 report RUN_ID --details
 | --- | --- | --- |
 | 目标题收益明确、读取证据充分，没有任务退步 | `install` 建议安装 | `keep` 建议保留 |
 | 目标题持续退步，目标题和干扰题都没有改善，读取证据充分 | `skip` 暂缓安装 | `remove` 考虑移除，先在该模型上复测 |
-| 至少 6 道不同的新目标题每次配对都打平，读取均已核实，干扰题有效且表现不变 | `skip` 暂缓安装 | `review` 复查 |
-| [出题模型与被测模型相同](#可选的模型辅助出题)（开发版） | `review` 复查 | `review` 复查 |
-| 数据不全、验收太弱、方向不明确或改善与退步并存 | `review` 复查 | `review` 复查 |
+| 高基线平局（`baseline_rate >= 0.85`），至少 6 道新目标题，读取均已核实，干扰题有效且表现不变 | `skip` 已被模型内化 | `retire` 建议退役（模型原生已胜任） |
+| 公共写作或视觉题库已完成人工盲评或无重合的跨家族 LLM 裁判 | `install` / `skip`（标注 `medium`/`low` 置信度） | `keep` / `retire` / `remove`（标注 `medium`/`low` 置信度） |
+| [出题模型与被测模型相同](#可选的模型辅助出题)或同模型裁判重合 | `review` 复查 | `review` 复查 |
+| 数据不全、验收太弱、零基线平局、未触发读取、纯作者题或改善与退步并存 | `review` 复查 | `review` 复查 |
 
 平局可以作为暂缓安装的理由，无法证明两种条件等价。所有建议都不会改动已安装的 Skill。计划和演示不生成行动建议。`counts` 按模型与建议统计数量，另看 `skills[].status` 了解跳过或不支持的条目。
 
@@ -386,11 +387,11 @@ uvx skillabl8 report RUN_ID --details
 
 `visible` 记录 Codex 的清单检查结果。若 `agents/openai.yaml` 中的 `policy.allow_implicit_invocation` 为 false，或无法验证该策略，会阻止自动测试该 Skill。通过清单检查也无法保证实际触发。
 
-`skill_read: verified` 表示在 Agent 回答前，受支持的命令通过绝对路径成功读取了隔离副本中的 `SKILL.md`。无论文件多长，SkillAbl8 都会比对**进程输出**和隔离副本的 SHA-256。只输出部分内容或有明确截断信号时，这次读取无法通过核验。支持 `cat`、`head -n N` 和 `sed -n '1,Np'` 等形式。仅保存证据类型，不保存命令输出。
+`skill_read: verified` 表示在 Agent 回答前已核实读取了隔离副本中的 `SKILL.md`。对 Codex（`--agent codex`），支持整文件读取、工作区相对路径、原生 `file_read`/`read_file` 事件，以及分块合并后完整覆盖 100% 行范围的读取（仅覆盖部分行范围记为 `partial`，行内截断仍拒绝）。对 Claude Code（`--agent claude`），解析 `stream-json` 中的 `Read`、`Skill` 和 `Bash` 工具调用。对直接 API 模式（`--agent api`），系统提示注入记为 `api_injected`。
 
 即使文件很短，Codex 也可能在报告进程输出后截断工具结果。单凭该事件无法确认模型收到或采用了多少内容。另有一项 256 KiB 的限制用于生成题目和检查示例回放。对于更大的本地文件，使用自定义题集的 `eval` 仍可评分，但因无法核查题目来源，不能据此给出去留建议。
 
-`not_observed` 表示完整且可解释的回合里没观察到读取。缺少记录、未知工具、只读到一部分或路径不明确时标为 `unknown`。可查看 `target_reads`、`control_reads`、`reads_by_task`、`control_regressions` 和 `unverified_changes`。
+`not_observed` 表示完整且可解释的回合里未观察到读取（说明 Skill 未触发/路由失灵，而非模型已内化）。`partial` 表示仅读取了 `SKILL.md` 的部分行。缺少记录、未知工具或路径不明确时标为 `unknown`。可查看 `target_reads`、`control_reads`、`reads_by_task`、`control_regressions` 和 `unverified_changes`。
 
 ## 编写题集
 
@@ -469,9 +470,16 @@ uvx skillabl8 eval src/skillabl8/example/ticket-code \
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
+| `--agent` | `codex` | 执行器：`codex`（Codex CLI）、`claude`（Claude Code CLI）或 `api`（直连 HTTP API） |
+| `--provider` | 自动 | `--agent api` 或 `judge` 的模型厂商：`openai`、`anthropic`、`gemini` 或 `openai-compat` |
+| `--base-url` | 无 | `openai-compat` 兼容网关的 HTTPS（或本机回环）地址 |
 | `--runs` | `1` | 每个模型在每道题上做几次配对测试 |
 | `--jobs` | `1` | 最多并行几对测试。每对内部随机决定先后顺序，串行执行 |
-| `--timeout` | `180` | 单次 Codex 执行的超时秒数 |
+| `--timeout` | `180` | 单次执行的超时秒数 |
+| `--retries` | `2`（`judge` 默认 `0`） | 遇到 429/5xx 或超时等瞬态错误时的有上限指数退避重试次数 |
+| `--max-tokens` | 无 | 累计 Token 软上限，达到后停止调度新配对 |
+| `--resume RUN_ID` | 无 | （仅 `eval`）复用中断实验的已完成配对，仅补跑缺失配对 |
+| `--allow-external` | 关闭 | （`try`/`audit`）允许评测带有可选外部依赖标签的 Skill |
 
 ## 查看报告
 

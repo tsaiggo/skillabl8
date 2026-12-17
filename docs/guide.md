@@ -115,8 +115,8 @@ uv run skillabl8 try ./unslop --benchmark writing --benchmark humanizing --save-
 
 - **Freeze the comparison.** Keep the files outside the skills. The suite maps each public task to a pack in `benchmark.assignments` and stores blind criteria and control flags in `benchmark.rubrics`. Compare `benchmark.checksum` across suites to verify the same public tasks and criteria. Optional `--author-evals` appends [author cases](#author-evals) outside that checksum.
 - **Reuse a reviewed file.** Replace the selection flags with `--plan editors.json` on `audit` or `--suite prose.json` on `try`. Do not combine `--benchmark` with `--plan` or `--suite`. [Generated suites](#generate-independent-cases) remain tied to the original skill.
-- **Read the evidence.** After a [live audit](#local-skill-audit), inspect `benchmark_results[model][pack].targets` and `.controls` in `report RUN_ID --json`. Open-ended pairs stay pending until [human review](#blind-review) or an [optional model judge](#optional-llm-judge). Pending pairs are ungraded. Only eligible independent, automatically checked tasks count toward [recommendations](#which-evidence-counts). A writing-only run stays at `review` even after grading.
-- **Visual rendering (`frontend`).** Design skills without external runtime dependencies can run `--benchmark frontend` (or `--benchmark auto`). Candidate HTML is never executed during agent trials. When you export a blind review sheet (`--review-out`) or run the optional LLM judge (`judge --run`), SkillAbl8 renders each self-contained HTML response locally in an isolated, script-disabled, network-blocked headless Chromium browser (auto-detected or configured via `SKILLABL8_BROWSER`) at `390×844` and `1440×900`, capturing PNG screenshots and layout diagnostics (horizontal overflow, clipping, overlaps, and blocked external requests). Visual scores stay descriptive only and never trigger `install` or `remove`. Selecting a pack never bypasses runtime checks.
+- **Read the evidence.** After a [live audit](#local-skill-audit), inspect `benchmark_results[model][pack].targets` and `.controls` in `report RUN_ID --json`. Open-ended pairs stay pending until [human review](#blind-review) or an [optional model judge](#optional-llm-judge). Pending pairs are ungraded. Once all pairs on a shared qualitative or visual benchmark are graded by human blind review (`--review-in`) or a complete non-overlapping cross-family LLM judge (`--judge-in`), SkillAbl8 emits a confidence-labeled recommendation (`medium` for ≥6 targets, `low` for 3–5 targets) alongside `evidence_basis`. Author-only suites and same-model judge overlaps stay at `review`.
+- **Visual rendering (`frontend`).** Design skills without external runtime dependencies (or explicitly opted in with `--allow-external`) can run `--benchmark frontend` (or `--benchmark auto`). Candidate HTML is never executed during agent trials. When you export a blind review sheet (`--review-out`) or run the optional LLM judge (`judge --run`), SkillAbl8 renders each self-contained HTML response locally in an isolated, script-disabled, network-blocked headless Chromium browser (auto-detected or configured via `SKILLABL8_BROWSER`; using zero-port `--remote-debugging-pipe` on POSIX and loopback `127.0.0.1` CDP WebSocket on Windows) at `390×844` and `1440×900`, capturing PNG screenshots and layout diagnostics (horizontal overflow, clipping, overlaps, and blocked external requests). Selecting a pack never bypasses `allow_implicit_invocation: false`.
 
 Public packs use the same English prompts across skills. Automatic selection of the writing pack requires an editing signal. For a skill that only drafts prose, explicitly select `--benchmark writing` after reviewing the fit.
 
@@ -278,7 +278,7 @@ Budget two calls for each tested model, open-ended case and repeat. For one mode
 
 To inspect the exact case material locally, use `uv run skillabl8 report "$RUN_ID" --review-out blind.json`. Keep this file private.
 
-**The next command may incur charges.** It uses `CODEX_API_KEY` to call the OpenAI Responses API directly. Only the prompt, declared inputs, criteria and both answers are sent as case data. Their text can reveal identities or secrets. Inspect the material and confirm you trust the provider before sending it. Choose a new private output file.
+**The next command may incur charges.** By default it uses `CODEX_API_KEY` (or `OPENAI_API_KEY`) to call the OpenAI Responses API, or you can select another vendor via `--provider openai|anthropic|gemini|openai-compat` (or model prefixes `anthropic:...`, `gemini:...`, `compat:...`, plus `--base-url` for compatible gateways, using `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, or `OPENAI_API_KEY`). Use `--retries N` to enable bounded exponential backoff retries on transient HTTP 429/5xx or timeout failures. Only the prompt, declared inputs, criteria and both answers are sent as case data. Their text can reveal identities or secrets. Inspect the material and confirm you trust the provider before sending it. Choose a new private output file.
 
 ```sh
 uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --run -o judge.json
@@ -326,7 +326,7 @@ The first command searches the [usual directories](#skill-discovery). Supply one
 | --- | --- |
 | `ready` | Check that the tasks represent your work. Independent suites include at least one nearby control. [Author-only suites](#author-evals) can run without controls. |
 | `needs_suite` | No reliable local answer key. Replace `suite: null` in a saved plan with a [version 1 suite](#task-suites) in JSON, including a target and a control. |
-| `unsupported` | Possible external service, script, browser, credential or other runtime dependency, or unreadable/oversized manifest. Inspect the reason. A plan cannot bypass this check. |
+| `unsupported` | Structured runtime dependency tags (`mcp_tool`, `credentials`, `browser_automation`, `external_service`, `local_scripts`, `external_cli`), `allow_implicit_invocation: false`, or unreadable/oversized manifest. Inspect `dependencies` and the reason. Pass `--allow-external` to opt in when a skill only references optional external tools; `allow_implicit_invocation: false` cannot be bypassed. |
 | `skipped` | The saved plan omits the generated suite by setting it to `null`. |
 
 **Default tasks without an explicit suite, benchmark or author selection.** The offline generator inspects `SKILL.md` up to 256 KiB. It can replay up to 12 documented input/output pairs, two-column examples or routing mappings with short answers or JSON objects/arrays. Replayed examples test recall of those cases. Add unseen tasks to test generalization. The built-in exercises cover CSV to JSON, selecting regression-test inputs, diagnosing small Python defects and making tightly specified Python edits. Each set has six targets and one control. Description and heading matches are heuristic. A diagnosis exercise cannot establish the quality of a repository review. For open-ended writing, select a [shared benchmark](#shared-benchmarks). Visual quality and live integrations require separate evaluation.
@@ -355,9 +355,9 @@ For each model, **target lift** is the eligible target pass rate with the skill 
 
 After a run, look at `skills[].decisions[model]` in `try --json` or `audit --json`.
 
-- **Task effect.** `effect` is `beneficial`, `harmful` or `inconclusive`. `target_delta` gives the change in pass rate on eligible new target cases, regardless of read status.
-- **Read evidence.** `verified_reads`, `unknown_reads` and `not_observed_reads` count enabled runs in complete pairs for those same cases. `model_delivery` stays `unknown` with the current Codex adapter.
-- **Recommendation.** `action` and `reason` account for task quality, controls and read evidence. For example, `effect` can be `harmful` while `action` is `review` if a changed target lacks a verified read.
+- **Task effect.** `effect` is `beneficial`, `harmful`, `redundant` (high-baseline tie with verified reads), or `inconclusive`. `target_delta` gives the change in pass rate on eligible new target cases, regardless of read status.
+- **Read evidence.** `verified_reads`, `partial_reads`, `unknown_reads` and `not_observed_reads` count enabled runs in complete pairs for those same cases. `partial` captures incomplete multi-chunk reads, while `not_observed` indicates the skill was not triggered.
+- **Recommendation & confidence.** `action` (`install`/`skip`/`review` for candidates; `keep`/`retire`/`remove`/`review` for installed skills), `confidence` (`high`/`medium`/`low`), `evidence_basis` (`objective`/`human_review`/`llm_judge`/`none`), `internalized`, and `reason` account for task quality, controls and read evidence. For example, `effect` can be `harmful` while `action` is `review` if a changed target lacks a verified read.
 
 Average changes in total tokens (input plus output) and elapsed milliseconds cover complete pairs, including controls. Mixed plans exclude author cases from these averages even though they count toward the execution budget. Missing cost data stays unknown.
 
@@ -365,9 +365,10 @@ Average changes in total tokens (input plus output) and elapsed milliseconds cov
 | --- | --- | --- |
 | Clear target gain with verified reads and no regressions | `install` | `keep` |
 | Consistent verified decline without target or control wins | `skip` | `remove` — retest before removing for this model |
-| Every target pair tied across at least six distinct new tasks, with verified reads and unchanged, usable controls | `skip` — defer installation | `review` |
-| [Generator matches the tested model](#optional-model-suggestions) (unreleased) | `review` | `review` |
-| Incomplete data, weak checks, inconclusive or mixed results | `review` | `review` |
+| High-baseline tie (`baseline_rate >= 0.85`) across ≥6 distinct new tasks, with verified reads and unchanged, usable controls | `skip` — already internalized | `retire` — model handles tasks natively |
+| Complete human blind review or non-overlapping cross-family LLM judge on shared qualitative/visual benchmarks | `install` / `skip` (`medium`/`low` confidence) | `keep` / `retire` / `remove` (`medium`/`low` confidence) |
+| [Generator matches the tested model](#optional-model-suggestions) or same-model judge overlap | `review` | `review` |
+| Incomplete data, weak checks, zero-baseline ties, untriggered reads, author-only suites, or mixed results | `review` | `review` |
 
 A tie can justify waiting to install. It cannot establish equivalence. No action changes the user's installation. Plans and demos never produce an action. `counts` groups tested skills by model and action. Inspect `skills[].status` for skipped or unsupported entries.
 
@@ -386,11 +387,11 @@ Only independent, automatically checked targets and controls can support an acti
 
 `visible` records a Codex inventory check. If `agents/openai.yaml` sets `policy.allow_implicit_invocation` to false, or the policy cannot be validated, automatic testing stops for that skill. This check does not guarantee triggering.
 
-`skill_read: verified` means a supported command successfully read the staged `SKILL.md` by absolute path before the agent answered. SkillAbl8 compares the SHA-256 hash of the **process output** with that of the staged file, regardless of length. A partial match or explicit truncation signal cannot verify a read. Supported commands include `cat`, `head -n N` and `sed -n '1,Np'`. The CLI records the evidence type without saving the command output.
+`skill_read: verified` means the agent successfully read the staged `SKILL.md` before answering. For Codex (`--agent codex`), SkillAbl8 supports full-file reads, relative workspace paths, native `file_read`/`read_file` items, and complete multi-chunk line ranges covering 100% of `SKILL.md` (partial line coverage is reported as `partial` rather than `unknown`, while mid-line truncations remain rejected). For Claude Code (`--agent claude`), SkillAbl8 parses `stream-json` `Read`, `Skill`, and `Bash` tool calls. For direct API runs (`--agent api`), system-prompt injection is recorded as `api_injected`.
 
 Codex can truncate a tool result after reporting the process output, even for a short file. The event cannot establish what the model received or used. The separate 256 KiB limit applies to task generation and checking for replayed examples. A custom `eval` can score a larger local file, but cannot support a recommendation when those checks are unavailable.
 
-`not_observed` means a complete, interpretable turn showed no read. Missing traces, unknown tools, partial reads and ambiguous paths yield `unknown`. Check `target_reads`, `control_reads`, `reads_by_task`, `control_regressions` and `unverified_changes`.
+`not_observed` means a complete, interpretable turn showed no read (indicating a trigger/routing miss rather than internalization). `partial` means only part of `SKILL.md` was read. Missing traces, unknown tools and ambiguous paths yield `unknown`. Check `target_reads`, `control_reads`, `reads_by_task`, `control_regressions` and `unverified_changes`.
 
 ## Task suites
 
@@ -469,9 +470,16 @@ Budget for **models × tasks × repeats × 2** executions. The example schedules
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `--agent` | `codex` | Execution runner: `codex` (Codex CLI), `claude` (Claude Code CLI), or `api` (direct HTTP API) |
+| `--provider` | auto | Vendor for `--agent api` or `judge`: `openai`, `anthropic`, `gemini`, or `openai-compat` |
+| `--base-url` | none | HTTPS (or localhost loopback) endpoint for `openai-compat` gateways |
 | `--runs` | `1` | Pairs per task per model |
 | `--jobs` | `1` | Maximum concurrent pairs. Trials within a pair run serially in random order |
-| `--timeout` | `180` | Seconds allowed for each Codex execution |
+| `--timeout` | `180` | Seconds allowed for each execution |
+| `--retries` | `2` (`0` on `judge`) | Bounded exponential backoff retries on transient HTTP 429/5xx and timeout errors |
+| `--max-tokens` | none | Soft budget cap on cumulative tokens; stops scheduling new pairs once reached |
+| `--resume RUN_ID` | none | (`eval` only) Reuse completed pairs from an interrupted experiment and run only missing pairs |
+| `--allow-external` | off | (`try`/`audit`) Opt in to testing skills flagged with optional external dependency tags |
 
 ## Reports
 
