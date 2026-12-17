@@ -11,6 +11,8 @@
 | [`benchmarks`](#公共基准题库)（开发版） | 否 | 否 | 否 |
 | [`generate`](#生成独立题集)（开发版） | 否 | 否 | 可单独保存私有题集 |
 | `generate --generator MODEL --run -o FILE`（开发版） | 否 | 是，可能收费 | 只保存私有题集 |
+| `generate --universal`（开发版） | 否 | 仅 `--run` 收费 | 可选保存 Stage 1 摘要或冻结盲评题集 |
+| [`compare`](#对比-skill-版本迭代)（开发版） | 仅实测 `--dry-run`/`--run` 需要 | 仅 `--run` 收费 | 保存关联的 `v1`/`v2` 实验，可选导出 HTML 对比 |
 | [`try`](#安装前试用) | 否 | 否 | 可单独保存私有题集。GitHub 来源需要联网下载 |
 | `try --dry-run` | 是 | 否 | 否 |
 | `try --run` | 是 | 是，可能收费 | 候选 Skill 一份 |
@@ -163,6 +165,26 @@ uv run skillabl8 generate "$skill" --generator "$GENERATOR" --run -o suggested.j
 出题模型收到的是内置的能力描述、场景族和参数限制。生成期间，Skill 正文、原始示例和答案都留在本机。模型只提议场景参数，由本地程序校验参数并计算答案。程序不接受模型提供的答案，也不执行模型生成的代码。
 
 **同一个模型出题又答题时**，题目可能偏向它熟悉的输入，遗漏它容易出错的场景。报告记录请求时指定的生成模型 ID（`generator_model`）和接口实际返回的 ID（`resolved_model`）。只要被测模型匹配其中之一，报告就会保留分数，但该模型和涉及它的升级对比都只能建议 `review`。另一个模型保留自己的单独判断。ID 匹配无法识别所有别名，换一个模型也不能保证无偏。建议再用本地新题，或用独立标注、从未参与调优的留出题复测。
+
+### 两阶段盲出题引擎（任意 Skill）
+
+对于不在固定本地题库（`csv`、`property`、`review`、`refactor`、`test_design`）范围内的任意 Skill，可使用 `--universal` 合成冻结的独立盲评题集（`oracle: blind_rubric`），自动包含目标题与干扰题：
+
+```sh
+# Stage 1（免费离线）：剥离 SKILL.md 正文规则和示例，生成可审阅的 CapabilityBrief
+uv run skillabl8 generate ./my-skill --universal --save-brief brief.json
+
+# Stage 2（可能收费）：仅基于该能力摘要盲合成独立题目与结果导向评分标准
+uv run skillabl8 generate ./my-skill --universal --brief brief.json \
+  --generator anthropic:claude-sonnet-4-5 --retries 2 --run -o universal.json
+
+# 直接用于 try / audit / eval / compare，随后走 --review-out/--review-in 或跨家族 LLM Judge
+uv run skillabl8 try ./my-skill --suite universal.json -m gpt-5.4 --dry-run
+```
+
+- **Stage 1 盲化隔离。** 默认（`local_stripped`）仅从清洗后的描述、能力标签与非指令标题提炼问题域，绝不把 `SKILL.md` 规则清单、代码块或示例传给 Stage 2（`blinded_from: ["skill_body", "examples", "bundled_evals"]`）。如需模型辅助抽象，可显式传 `--extract-model MODEL`（结果仍会经过本地清洗）。
+- **Stage 2 多厂商与反泄露校验。** 支持 `--provider openai|anthropic|gemini|openai-compat`、`--base-url`、`--retries` 与 `--modality auto|text|visual`（视觉模式自动为目标题配置 390×844 与 1440×900 视口）。若生成题面泄露 `SKILL.md`/Skill 名称或复述了包内示例，本地校验会直接拦截拒绝。
+- **同源重合保护。** 被测模型或 LLM 裁判与盲合成出题模型重合时，系统强制限定为 `review`。
 
 ### 复用冻结题集
 
@@ -480,6 +502,34 @@ uvx skillabl8 eval src/skillabl8/example/ticket-code \
 | `--max-tokens` | 无 | 累计 Token 软上限，达到后停止调度新配对 |
 | `--resume RUN_ID` | 无 | （仅 `eval`）复用中断实验的已完成配对，仅补跑缺失配对 |
 | `--allow-external` | 关闭 | （`try`/`audit`）允许评测带有可选外部依赖标签的 Skill |
+
+## 对比 Skill 版本迭代
+
+**开发版功能，尚未发布。** 开发或优化 Skill（`v1 → v2`）时，用 `compare` 检验新版是否真的提升了任务表现、修复了退步、改善了触发读取率或降低了 Token 成本，同时防止干扰题退步或「v2 比 v1 好但仍不如不装 Skill」。
+
+```sh
+# 本地预览（免费）：每模型 3 × 题数 × 重复数（共享基线比跑两次基线节省 25% 费用）
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json
+
+# 预检 baseline、v1、v2 三组隔离环境（免费）
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json -m "$MODEL" --dry-run
+
+# 实测三臂共享基线对比 + 导出私密安全离线 HTML 对比页
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json \
+  -m "$MODEL" --run --details --html v1-vs-v2.html
+
+# 离线对比两条已保存的实验（开放/视觉/盲合成题集支持 --review-v1/v2 与 --judge-v1/v2）
+uv run skillabl8 compare --from-run "$RUN_V1" --to-run "$RUN_V2" --details --html diff.html
+```
+
+实测模式按随机顺序执行 `[baseline, v1, v2]` 三元组：同一道题的 `baseline` 只跑一次并复用到 `v1` 与 `v2` 两条独立可核验的实验记录中。同样支持 `--benchmark PACK`、`--agent codex|claude|api`、`--provider`、`--base-url`、`--retries`、`--max-tokens` 与 `--allow-external`。
+
+| 行动建议 | 含义 |
+| --- | --- |
+| `ship_v2` | `v2` 相对 `v1` 显著提升（或修复了 `v1` 相对基线的退步），读取证据充分、零干扰题退步且不低于基线 |
+| `keep_v1` | `v2` 相对 `v1` 退步，或相对无 Skill 基线变为负收益 |
+| `retire_both` | `v1` 和 `v2` 均触发高基线内化退役条件，模型原生已胜任，两版均无需保留 |
+| `review` | 打平、样本不足、有改善也有退步、干扰题退步、触发读取率下降、出题/裁判同源重合或实验不完整 |
 
 ## 查看报告
 

@@ -11,6 +11,8 @@ Each pair runs the same task twice on the same model. The **baseline** has no sk
 | [`benchmarks`](#shared-benchmarks) (unreleased) | No | No | No |
 | [`generate`](#generate-independent-cases) (unreleased) | No | No | Optional private suite |
 | `generate --generator MODEL --run -o FILE` (unreleased) | No | Yes, charges may apply | Private suite only |
+| `generate --universal` (unreleased) | No | Only with `--run` | Optional Stage 1 brief or frozen blind suite |
+| [`compare`](#compare-skill-versions) (unreleased) | Only for live `--dry-run`/`--run` | Only with `--run` | Two linked runs (`v1` & `v2`), optional HTML diff |
 | [`try`](#try-before-installing) | No | No | Only an optional private suite. GitHub sources require a download |
 | `try --dry-run` | Yes | No | No |
 | `try --run` | Yes | Yes, charges may apply | One candidate run |
@@ -163,6 +165,26 @@ uv run skillabl8 generate "$skill" --generator "$GENERATOR" --run -o suggested.j
 The generator receives a built-in capability description, scenario families and parameter constraints. The skill body, original examples and answer key stay local during generation. The model can propose scenario parameters. Local code validates them and computes the answers. It never accepts a model-supplied answer key or executes generated code.
 
 **If the same model suggests and solves the cases**, it may favor familiar inputs or overlook its own weak spots. The report records both the requested generator ID (`generator_model`) and the ID returned by the API (`resolved_model`). A match to either keeps the scores but forces `review` for that model and any upgrade involving it. The other model keeps its own assessment. ID matching cannot recognize every alias, and a different ID cannot guarantee independence. Confirm the result on fresh local cases or independently labeled tasks held out from tuning.
+
+### Two-stage blind universal synthesis
+
+For arbitrary skills that do not match a fixed local oracle (`csv`, `property`, `review`, `refactor`, `test_design`), use `--universal` to synthesize a frozen blind-rubric suite (`oracle: blind_rubric`) with target and control tasks:
+
+```sh
+# Stage 1 (free, offline): strip SKILL.md rules/examples into an inspectable CapabilityBrief
+uv run skillabl8 generate ./my-skill --universal --save-brief brief.json
+
+# Stage 2 (paid): synthesize independent tasks & outcome rubrics from ONLY the brief
+uv run skillabl8 generate ./my-skill --universal --brief brief.json \
+  --generator anthropic:claude-sonnet-4-5 --retries 2 --run -o universal.json
+
+# Run with try / audit / eval / compare, then grade via --review-out/--review-in or cross-family judge
+uv run skillabl8 try ./my-skill --suite universal.json -m gpt-5.4 --dry-run
+```
+
+- **Stage 1 blinding.** By default (`local_stripped`), Stage 1 reads only the sanitized description, capability tags, and non-instructional headings—never `SKILL.md` rules, code blocks, checklists, or examples (`blinded_from: ["skill_body", "examples", "bundled_evals"]`). Pass `--extract-model MODEL` if you want an optional Stage 1 LLM abstractor (still sanitized locally before Stage 2).
+- **Stage 2 anti-leakage & multi-vendor.** Stage 2 supports `--provider openai|anthropic|gemini|openai-compat`, `--base-url`, `--retries`, and `--modality auto|text|visual` (assigning 390×844 and 1440×900 visual viewports to targets when visual). Synthesized prompts referencing `SKILL.md`, the skill name, or replaying documented examples are rejected locally before saving.
+- **Overlap guards.** If the tested model or LLM judge matches the universal generator model (`generator_model` or `resolved_model`), recommendations are forced to `review`.
 
 ### Reuse the frozen suite
 
@@ -480,6 +502,34 @@ Budget for **models × tasks × repeats × 2** executions. The example schedules
 | `--max-tokens` | none | Soft budget cap on cumulative tokens; stops scheduling new pairs once reached |
 | `--resume RUN_ID` | none | (`eval` only) Reuse completed pairs from an interrupted experiment and run only missing pairs |
 | `--allow-external` | off | (`try`/`audit`) Opt in to testing skills flagged with optional external dependency tags |
+
+## Compare skill versions
+
+**Unreleased.** Use `compare` when iterating on a skill (`v1 → v2`) to check whether your edit genuinely improved performance, fixed a regression, improved triggering, or reduced token cost—without regressing controls or hiding underperformance against the no-skill baseline.
+
+```sh
+# Plan locally (free): 3 arms × tasks × runs per model (25% cheaper than running baseline twice)
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json
+
+# Preflight isolation for baseline, v1, and v2 (free)
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json -m "$MODEL" --dry-run
+
+# Live 3-arm comparison with shared baseline + offline HTML diff
+uv run skillabl8 compare ./my-skill-v1 ./my-skill-v2 --suite cases.json \
+  -m "$MODEL" --run --details --html v1-vs-v2.html
+
+# Compare two already-saved runs offline (supports --review-v1/v2 and --judge-v1/v2 for blind suites)
+uv run skillabl8 compare --from-run "$RUN_V1" --to-run "$RUN_V2" --details --html diff.html
+```
+
+Live comparisons execute randomized `[baseline, v1, v2]` triplets so `baseline` runs once per task/repeat and both `v1` and `v2` are recorded as independently verifiable runs in `Store`. You can also pass `--benchmark PACK`, `--agent codex|claude|api`, `--provider`, `--base-url`, `--retries`, `--max-tokens`, and `--allow-external`.
+
+| Action | Meaning |
+| --- | --- |
+| `ship_v2` | `v2` significantly outperformed `v1` (or fixed a `v1` regression) with verified reads, zero control regressions, and no harm vs baseline |
+| `keep_v1` | `v2` regressed relative to `v1` or became harmful relative to baseline |
+| `retire_both` | Baseline already solves the tasks natively on both `v1` and `v2` with verified reads (likely internalized) |
+| `review` | Tied, mixed/underpowered signal, control regression, unverified read/trigger drop, generator/judge overlap, or incomplete runs |
 
 ## Reports
 
