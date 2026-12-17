@@ -6,6 +6,7 @@ import {
   GitCompare,
   Globe,
   History,
+  KeyRound,
   LayoutGrid,
   Lock,
   Menu,
@@ -14,9 +15,7 @@ import {
   Scale,
   Search,
   Settings,
-  ShieldCheck,
   Sun,
-  Unlock,
   X,
 } from "lucide-react";
 import { apiFetch, getStoredToken, setStoredToken } from "./api";
@@ -58,16 +57,9 @@ export function App({ boot }: { boot: BootPayload }) {
   const [config, setConfig] = useState<WorkbenchConfig>(boot.config ?? FALLBACK_CONFIG);
   const [authorized, setAuthorized] = useState<boolean>(boot.authorized);
   const [lang, setLang] = useState<Language>(boot.config?.language ?? "zh");
-  const [dark, setDark] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem("skillabl8_theme");
-      if (saved === "dark") return true;
-      if (saved === "light") return false;
-    } catch {
-      // ignore
-    }
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-  });
+  const [dark, setDark] = useState<boolean>(() =>
+    document.documentElement.classList.contains("dark"),
+  );
 
   const [tab, setTab] = useState<NavTab>("matrix");
   const [query, setQuery] = useState("");
@@ -93,7 +85,7 @@ export function App({ boot }: { boot: BootPayload }) {
     }
   }, [dark]);
 
-  // If in LAN mode and sessionStorage already holds a valid operator token, auto-restore it.
+  // Auto-restore operator token in LAN mode if already present in sessionStorage
   useEffect(() => {
     if (!boot.live || !boot.lan || authorized) return;
     const saved = getStoredToken();
@@ -227,82 +219,46 @@ export function App({ boot }: { boot: BootPayload }) {
     { id: "reference", label: t(lang, "navReference"), icon: BookOpen },
   ];
 
-  const modeBadge = !boot.live
-    ? { label: t(lang, "modeStatic"), cls: "bg-surface-2 text-ink-muted" }
+  const activeNavLabel = navItems.find((i) => i.id === tab)?.label ?? "SkillAbl8";
+
+  const statusMeta = !boot.live
+    ? { label: t(lang, "modeStatic"), dot: "bg-ink-subtle" }
     : !boot.lan
-      ? { label: t(lang, "modeLocal"), cls: "bg-good-soft text-good" }
+      ? { label: t(lang, "modeLocal"), dot: "bg-good" }
       : authorized
-        ? { label: t(lang, "modeLanOperator"), cls: "bg-good-soft text-good" }
-        : { label: t(lang, "modeLanReadonly"), cls: "bg-warn-soft text-warn" };
+        ? { label: t(lang, "modeLanOperator"), dot: "bg-good" }
+        : { label: t(lang, "modeLanReadonly"), dot: "bg-warn" };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between p-4">
-      <div className="space-y-6">
-        {/* Brand */}
-        <div className="flex items-center justify-between">
+    <div className="flex h-full flex-col justify-between">
+      <div>
+        {/* Brand Header (flush 52px matching top command bar) */}
+        <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
           <div className="flex items-center gap-2.5">
             <span
-              className="flex h-8 w-8 items-end justify-center gap-[2px] rounded-xl bg-ink p-1.5"
+              className="flex h-6 w-6 items-end justify-center gap-[2px] rounded-md border border-good/30 bg-good-soft p-1"
               aria-hidden="true"
             >
-              <i className="block h-[40%] w-[4px] rounded-[1px] bg-good" />
-              <i className="block h-[70%] w-[4px] rounded-[1px] bg-good" />
-              <i className="block h-full w-[4px] rounded-[1px] bg-good" />
+              <i className="block h-[42%] w-[3px] rounded-[1px] bg-good/70" />
+              <i className="block h-[72%] w-[3px] rounded-[1px] bg-good/85" />
+              <i className="block h-full w-[3px] rounded-[1px] bg-good" />
             </span>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-ink">SkillAbl8</div>
-              <div className="text-[11px] text-ink-subtle">{t(lang, "subtitle")}</div>
-            </div>
+            <span className="text-[13px] font-semibold tracking-tight text-ink">SkillAbl8</span>
+            <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle">
+              Studio
+            </span>
           </div>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="rounded-lg p-1 text-ink-muted lg:hidden"
+            className="rounded-md p-1 text-ink-muted hover:text-ink lg:hidden"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Mode Pill */}
-        <div className="space-y-2">
-          <div
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold ${modeBadge.cls}`}
-          >
-            {boot.lan ? (
-              authorized ? (
-                <ShieldCheck className="h-3.5 w-3.5" />
-              ) : (
-                <Lock className="h-3.5 w-3.5" />
-              )
-            ) : (
-              <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            )}
-            <span>{modeBadge.label}</span>
-          </div>
-          {boot.live && boot.lan && !authorized && (
-            <button
-              type="button"
-              onClick={() => setUnlockOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-xs font-semibold text-warn hover:bg-warn/20"
-            >
-              <Unlock className="h-3.5 w-3.5" />
-              {t(lang, "unlockOperator")}
-            </button>
-          )}
-          {boot.live && boot.lan && authorized && (
-            <button
-              type="button"
-              onClick={lockLanSession}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:text-ink"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              {t(lang, "lockOperator")}
-            </button>
-          )}
-        </div>
-
-        {/* Navigation */}
-        <nav className="space-y-1" aria-label="Primary">
+        {/* Navigation Links */}
+        <nav className="space-y-0.5 p-2.5" aria-label="Primary">
           {navItems
             .filter((item) => !item.hidden)
             .map((item) => {
@@ -313,26 +269,25 @@ export function App({ boot }: { boot: BootPayload }) {
                   key={item.id}
                   type="button"
                   onClick={() => selectTab(item.id)}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+                  className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] transition-colors ${
                     active
-                      ? "bg-ink text-surface shadow-xs"
-                      : "text-ink-muted hover:bg-surface-2 hover:text-ink"
+                      ? "bg-elevated font-medium text-ink shadow-[inset_0_0_0_1px_var(--sb-border)]"
+                      : "text-ink-muted hover:bg-elevated/55 hover:text-ink"
                   }`}
                 >
+                  {active && (
+                    <span className="absolute top-1.5 bottom-1.5 left-0 w-[2.5px] rounded-r-full bg-good" />
+                  )}
                   <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" />
+                    <Icon
+                      className={`h-3.5 w-3.5 shrink-0 ${active ? "text-good" : "text-ink-subtle"}`}
+                    />
                     <span>{item.label}</span>
                   </span>
                   {item.locked ? (
-                    <Lock className="h-3 w-3 opacity-60" />
+                    <Lock className="h-3 w-3 text-ink-subtle/70" />
                   ) : item.badge !== undefined ? (
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
-                        active ? "bg-white/15 text-surface" : "bg-surface-2 text-ink-muted"
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
+                    <span className="font-mono text-[10.5px] text-ink-subtle">{item.badge}</span>
                   ) : null}
                 </button>
               );
@@ -340,34 +295,67 @@ export function App({ boot }: { boot: BootPayload }) {
         </nav>
       </div>
 
-      {/* Bottom Utility Controls */}
-      <div className="space-y-2 border-t border-border pt-3">
-        {canOperate && (
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-2 hover:text-ink"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span>{t(lang, "settings")}</span>
-          </button>
-        )}
+      {/* Whisper-Quiet Bottom Rail Footer */}
+      <div className="space-y-2 border-t border-border p-3">
+        {/* Session Status & Compact LAN Operator Action */}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dot}`} />
+            <span className="truncate text-[11px] font-medium text-ink-muted">
+              {statusMeta.label}
+            </span>
+          </div>
+          {boot.live && boot.lan && !authorized && (
+            <button
+              type="button"
+              onClick={() => setUnlockOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-surface-2"
+              title={t(lang, "unlockOperator")}
+            >
+              <KeyRound className="h-3 w-3 text-warn" />
+              <span>{lang === "zh" ? "解锁" : "Unlock"}</span>
+            </button>
+          )}
+          {boot.live && boot.lan && authorized && (
+            <button
+              type="button"
+              onClick={lockLanSession}
+              className="shrink-0 rounded-md p-1 text-ink-subtle hover:bg-elevated hover:text-ink"
+              title={t(lang, "lockOperator")}
+            >
+              <Lock className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Utility Icons Row */}
         <div className="flex items-center gap-1.5">
+          {canOperate && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>{t(lang, "settings")}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+            className="flex items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-muted hover:border-border-strong hover:text-ink"
+            title="Switch language"
           >
             <Globe className="h-3.5 w-3.5" />
-            <span>{lang === "zh" ? "EN" : "中文"}</span>
+            <span>{lang === "zh" ? "EN" : "中"}</span>
           </button>
           <button
             type="button"
             onClick={() => setDark((d) => !d)}
-            className="flex items-center justify-center rounded-lg border border-border bg-canvas p-1.5 text-ink-muted hover:border-border-strong hover:text-ink"
+            className="flex items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:border-border-strong hover:text-ink"
             aria-label="Toggle theme"
           >
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
         </div>
       </div>
@@ -376,19 +364,19 @@ export function App({ boot }: { boot: BootPayload }) {
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 border-r border-border bg-surface lg:block">
+      {/* Desktop Carbon Rail */}
+      <aside className="sticky top-0 hidden h-screen w-[224px] shrink-0 border-r border-border bg-rail lg:block">
         {sidebarContent}
       </aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-50 flex bg-black/40 lg:hidden"
+          className="fixed inset-0 z-50 flex bg-black/50 backdrop-blur-[2px] lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         >
           <aside
-            className="h-full w-64 border-r border-border bg-surface shadow-2xl"
+            className="h-full w-64 border-r border-border bg-rail shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {sidebarContent}
@@ -396,10 +384,11 @@ export function App({ boot }: { boot: BootPayload }) {
         </div>
       )}
 
-      {/* Main Column */}
+      {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-surface/90 px-4 py-3 backdrop-blur-md sm:px-6">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {/* Flush 52px Command Header */}
+        <header className="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-border bg-canvas/85 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
@@ -408,25 +397,35 @@ export function App({ boot }: { boot: BootPayload }) {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="relative max-w-md flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+            <div className="flex items-baseline gap-2.5 truncate">
+              <h1 className="text-[13.5px] font-semibold tracking-tight text-ink">
+                {activeNavLabel}
+              </h1>
+              <span className="hidden font-mono text-[11px] text-ink-subtle md:inline">
+                {snapshot.kpis.skills_count} skills · {snapshot.kpis.models_count} models ·{" "}
+                {snapshot.kpis.total_runs} runs
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative w-44 sm:w-64">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t(lang, "searchPlaceholder")}
-                className="w-full rounded-xl border border-border bg-canvas py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
+                className="w-full rounded-lg border border-border bg-surface py-1.5 pr-2.5 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-border-strong focus:outline-none"
               />
             </div>
-          </div>
 
-          <div className="flex items-center gap-2">
             {boot.live && (
               <>
                 <a
                   href="/api/export.html"
                   download="skillabl8-workbench.html"
-                  className="hidden items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink sm:inline-flex"
+                  className="hidden items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink sm:inline-flex"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{t(lang, "exportStatic")}</span>
@@ -434,17 +433,17 @@ export function App({ boot }: { boot: BootPayload }) {
                 <button
                   type="button"
                   onClick={refreshSnapshot}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+                  title={t(lang, "refresh")}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                  <span className="hidden sm:inline">{t(lang, "refresh")}</span>
                 </button>
               </>
             )}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6">
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
           {tab === "matrix" && (
             <MatrixView
               snapshot={snapshot}
@@ -516,7 +515,7 @@ export function App({ boot }: { boot: BootPayload }) {
         </main>
       </div>
 
-      {/* Right-side Inspector Drawer */}
+      {/* Right-Side Precision Inspector Drawer */}
       <InspectorDrawer
         item={inspected}
         lang={lang}

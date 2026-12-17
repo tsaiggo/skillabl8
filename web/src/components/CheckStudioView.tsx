@@ -272,7 +272,7 @@ export function CheckStudioView({
               onClick={() => setSkillTrack("all")}
               className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
                 skillTrack === "all"
-                  ? "border-ink bg-ink text-surface"
+                  ? "border-good/40 bg-good-soft text-good"
                   : "border-border bg-canvas text-ink-muted hover:border-border-strong"
               }`}
             >
@@ -285,7 +285,7 @@ export function CheckStudioView({
                 onClick={() => setSkillTrack(tid)}
                 className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
                   skillTrack === tid
-                    ? "border-ink bg-ink text-surface"
+                    ? "border-good/40 bg-good-soft text-good"
                     : "border-border bg-canvas text-ink-muted hover:border-border-strong"
                 }`}
               >
@@ -752,7 +752,7 @@ export function CheckStudioView({
                 type="button"
                 disabled={!canStart}
                 onClick={handleStart}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-ink px-4 py-2.5 text-xs font-semibold text-surface transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-good px-4 py-2 text-xs font-semibold text-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <Play className="h-3.5 w-3.5" />
                 {t(lang, "startCheckBtn")}

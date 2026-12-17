@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Eye, Scale, X } from "lucide-react";
 import type { JudgePublic, Language, ModelResult, TrackId } from "../types";
 import { EVIDENCE_LABEL, fmtDeltaNum, fmtPct, fmtPp, t } from "../i18n";
-import { ActionBadge, TrackBadge } from "./Badges";
+import { ActionBadge, TrackBadge, actionTone } from "./Badges";
 
 export interface InspectedSelection {
   skill: string;
@@ -44,34 +44,41 @@ export function InspectorDrawer({
   if (!item) return null;
 
   const { result, judge, hasSavedReview } = item;
+  const tone = actionTone(result.action);
   const readPct =
     result.total_reads > 0
       ? Math.round((100 * result.verified_reads) / result.total_reads)
       : null;
   const evidenceText = EVIDENCE_LABEL[result.evidence_basis]?.[lang] ?? result.evidence_basis;
 
+  const baseX = Math.max(0, Math.min(100, (result.baseline_rate ?? 0) * 100));
+  const enX = Math.max(0, Math.min(100, (result.enabled_rate ?? 0) * 100));
+  const segLeft = Math.min(baseX, enX);
+  const segWidth = Math.abs(enX - baseX);
+
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/25 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${item.skill} on ${item.model}`}
     >
       <aside
-        className="flex h-full w-full max-w-[500px] flex-col border-l border-border bg-surface shadow-2xl"
+        className="flex h-full w-full max-w-[490px] flex-col border-l border-border bg-surface shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold tracking-tight text-ink">
+            <div className="flex items-center gap-2.5">
+              <h2 className="truncate text-[15px] font-semibold tracking-tight text-ink">
                 {item.skill}
               </h2>
               <TrackBadge track={item.track} lang={lang} />
             </div>
-            <p className="mt-1 font-mono text-xs text-ink-muted">
-              {item.model} · run {item.runId.slice(0, 12)}
+            <p className="mt-1 font-mono text-[11px] text-ink-subtle">
+              {item.model} · #{item.runId.slice(0, 10)}
               {item.agent ? ` · ${item.agent}` : ""}
             </p>
           </div>
@@ -85,22 +92,22 @@ export function InspectorDrawer({
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {/* Decision Banner */}
-          <div className="rounded-xl border border-border bg-canvas/70 p-4">
+        <div className="flex-1 divide-y divide-border overflow-y-auto">
+          {/* Verdict Section */}
+          <div className="px-5 py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <ActionBadge action={result.action} lang={lang} />
-              <span className="rounded-full bg-surface-2 px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">
+              <span className="font-mono text-[11px] text-ink-subtle">
                 {result.confidence} · {evidenceText}
               </span>
             </div>
-            <p className="mt-2.5 text-sm leading-relaxed text-ink">{result.reason}</p>
+            <p className="mt-2.5 text-[13px] leading-relaxed text-ink-muted">{result.reason}</p>
             {judge && (
               <div
                 className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
                   judge.status === "invalid"
                     ? "border-bad/30 bg-bad-soft text-bad"
-                    : "border-border bg-surface text-ink-muted"
+                    : "border-border bg-elevated text-ink-muted"
                 }`}
               >
                 {judge.status === "invalid" ? (
@@ -125,85 +132,105 @@ export function InspectorDrawer({
             )}
           </div>
 
-          {/* Baseline vs Enabled Bars */}
-          <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-ink-muted">{t(lang, "drawerBaseline")}</span>
-                <span className="font-mono font-semibold text-ink">
-                  {fmtPct(result.baseline_rate)}
-                </span>
-              </div>
-              <div className="h-2.5 overflow-hidden rounded-full bg-surface-2">
-                <div
-                  className="h-full rounded-full bg-ink-subtle transition-all duration-300"
-                  style={{ width: `${Math.max(0, Math.min(100, (result.baseline_rate ?? 0) * 100))}%` }}
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-ink-muted">{t(lang, "drawerEnabled")}</span>
-                <span className="font-mono font-semibold text-ink">
-                  {fmtPct(result.enabled_rate)}
-                </span>
-              </div>
-              <div className="h-2.5 overflow-hidden rounded-full bg-surface-2">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    (result.target_delta ?? 0) < 0 ? "bg-bad" : "bg-good"
-                  }`}
-                  style={{ width: `${Math.max(0, Math.min(100, (result.enabled_rate ?? 0) * 100))}%` }}
-                />
-              </div>
+          {/* Dumbbell Vector Visual: Baseline -> Enabled */}
+          <div className="px-5 py-4">
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-medium text-ink-muted">
+                {t(lang, "drawerBaseline")} → {t(lang, "drawerEnabled")}
+              </span>
+              <span className="font-mono text-xs text-ink">
+                <span className="text-ink-muted">{fmtPct(result.baseline_rate)}</span>
+                <span className="mx-1.5 text-ink-subtle">→</span>
+                <strong className={tone.text}>{fmtPct(result.enabled_rate)}</strong>
+              </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-2 sm:grid-cols-4">
-              <div className="rounded-lg bg-canvas px-2.5 py-2">
-                <div className="text-[11px] text-ink-subtle">{t(lang, "drawerDelta")}</div>
+            <div className="relative mt-4 mb-2 h-8">
+              {/* 0% / 50% / 100% scale ruler */}
+              <div className="absolute inset-x-0 top-3 h-[2px] rounded-full bg-surface-2" />
+              <div className="absolute top-1.5 left-0 h-3 w-[1px] bg-border-strong" />
+              <div className="absolute top-2 left-1/2 h-2 w-[1px] bg-border" />
+              <div className="absolute top-1.5 right-0 h-3 w-[1px] bg-border-strong" />
+
+              {/* Delta connecting bar */}
+              {segWidth > 0 && (
                 <div
-                  className={`mt-0.5 font-mono text-sm font-semibold ${
-                    (result.target_delta ?? 0) > 0
-                      ? "text-good"
-                      : (result.target_delta ?? 0) < 0
-                        ? "text-bad"
-                        : "text-ink"
-                  }`}
-                >
-                  {fmtPp(result.target_delta)}
-                </div>
+                  className={`absolute top-[11px] h-[4px] rounded-full ${tone.bar}`}
+                  style={{ left: `${segLeft}%`, width: `${segWidth}%` }}
+                />
+              )}
+
+              {/* Baseline hollow ring */}
+              <div
+                className="absolute top-[7px] h-3 w-3 -translate-x-1/2 rounded-full border-2 border-ink-muted bg-surface"
+                style={{ left: `${baseX}%` }}
+                title={`Baseline ${fmtPct(result.baseline_rate)}`}
+              />
+              {/* Enabled solid dot */}
+              <div
+                className={`absolute top-[6px] h-3.5 w-3.5 -translate-x-1/2 rounded-full ring-2 ring-surface ${tone.bar}`}
+                style={{ left: `${enX}%` }}
+                title={`Enabled ${fmtPct(result.enabled_rate)}`}
+              />
+            </div>
+            <div className="flex justify-between font-mono text-[10px] text-ink-subtle">
+              <span>0%</span>
+              <span>50%</span>
+              <span>100%</span>
+            </div>
+          </div>
+
+          {/* 4-Column Hairline Telemetry Grid */}
+          <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
+            <div className="px-4 py-3">
+              <div className="text-[10px] uppercase tracking-wider text-ink-subtle">
+                {t(lang, "drawerDelta")}
               </div>
-              <div className="rounded-lg bg-canvas px-2.5 py-2">
-                <div className="text-[11px] text-ink-subtle">{t(lang, "drawerReads")}</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
-                  {readPct != null ? `${readPct}%` : "—"}
-                  <span className="ml-1 text-[10px] font-normal text-ink-subtle">
-                    ({result.verified_reads}/{result.total_reads})
-                  </span>
-                </div>
+              <div
+                className={`mt-1 font-mono text-sm font-semibold ${
+                  (result.target_delta ?? 0) > 0
+                    ? "text-good"
+                    : (result.target_delta ?? 0) < 0
+                      ? "text-bad"
+                      : "text-ink"
+                }`}
+              >
+                {fmtPp(result.target_delta)}
               </div>
-              <div className="rounded-lg bg-canvas px-2.5 py-2">
-                <div className="text-[11px] text-ink-subtle">{t(lang, "drawerTokens")}</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
-                  {fmtDeltaNum(result.tokens_delta, "tok")}
-                </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[10px] uppercase tracking-wider text-ink-subtle">
+                {t(lang, "drawerReads")}
               </div>
-              <div className="rounded-lg bg-canvas px-2.5 py-2">
-                <div className="text-[11px] text-ink-subtle">{t(lang, "drawerLatency")}</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
-                  {fmtDeltaNum(result.latency_delta_ms, "ms")}
-                </div>
+              <div className="mt-1 font-mono text-sm font-semibold text-ink">
+                {readPct != null ? `${readPct}%` : "—"}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[10px] uppercase tracking-wider text-ink-subtle">
+                {t(lang, "drawerTokens")}
+              </div>
+              <div className="mt-1 font-mono text-sm font-semibold text-ink">
+                {fmtDeltaNum(result.tokens_delta, "tok")}
+              </div>
+            </div>
+            <div className="px-4 py-3">
+              <div className="text-[10px] uppercase tracking-wider text-ink-subtle">
+                {t(lang, "drawerLatency")}
+              </div>
+              <div className="mt-1 font-mono text-sm font-semibold text-ink">
+                {fmtDeltaNum(result.latency_delta_ms, "ms")}
               </div>
             </div>
           </div>
 
-          {/* Action CTAs for Open-Ended Grading */}
+          {/* Open-Ended Grading Actions */}
           {canOperate && item.hasManualTasks && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex gap-2 px-5 py-3.5">
               <button
                 type="button"
                 onClick={() => onOpenReview(item.runId)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-ink hover:border-border-strong hover:bg-surface-2"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-2 text-xs font-medium text-ink hover:border-border-strong"
               >
                 <Eye className="h-3.5 w-3.5" />
                 {t(lang, "drawerOpenReview")}
@@ -211,7 +238,7 @@ export function InspectorDrawer({
               <button
                 type="button"
                 onClick={() => onOpenJudge(item.runId)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-medium text-surface hover:opacity-90"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-good px-3 py-2 text-xs font-semibold text-black hover:opacity-90"
               >
                 <Scale className="h-3.5 w-3.5" />
                 {t(lang, "drawerRunJudge")}
@@ -219,34 +246,59 @@ export function InspectorDrawer({
             </div>
           )}
 
-          {/* Per-Task Table */}
+          {/* Per-Task Breakdown with Visual Pass/Fail Dots */}
           {result.tasks.length > 0 && (
-            <div>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-ink-subtle">
-                {t(lang, "drawerTasks")}
-              </h3>
-              <div className="overflow-hidden rounded-xl border border-border">
+            <div className="px-5 py-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
+                  {t(lang, "drawerTasks")}
+                </h3>
+                {result.p_value != null && (
+                  <span className="font-mono text-[10px] text-ink-subtle">
+                    p = {result.p_value.toFixed(4)}
+                  </span>
+                )}
+              </div>
+              <div className="overflow-hidden rounded-lg border border-border">
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-surface-2/60 text-[10px] uppercase tracking-wider text-ink-subtle">
+                  <thead className="border-b border-border bg-elevated/60 font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
                     <tr>
-                      <th className="px-3 py-2 font-mono">Task</th>
-                      <th className="px-3 py-2 font-mono">Base</th>
-                      <th className="px-3 py-2 font-mono">Skill</th>
-                      <th className="px-3 py-2 text-right font-mono">Delta</th>
+                      <th className="px-3 py-2">Task</th>
+                      <th className="px-2.5 py-2 text-center">Base</th>
+                      <th className="px-2.5 py-2 text-center">Skill</th>
+                      <th className="px-3 py-2 text-right">Delta</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border bg-surface">
+                  <tbody className="divide-y divide-border">
                     {result.tasks.map((tk) => (
-                      <tr key={tk.task_id} className="hover:bg-canvas/50">
-                        <td className="px-3 py-2 font-mono text-ink">{tk.task_id}</td>
-                        <td className="px-3 py-2 font-mono text-ink-muted">
-                          {tk.baseline_passes}/{tk.complete_pairs}
+                      <tr key={tk.task_id} className="hover:bg-elevated/40">
+                        <td className="px-3 py-2 font-mono text-[11px] text-ink">{tk.task_id}</td>
+                        <td className="px-2.5 py-2 text-center font-mono text-[11px]">
+                          <span
+                            className={
+                              tk.baseline_passes === tk.complete_pairs && tk.complete_pairs > 0
+                                ? "text-ink"
+                                : "text-ink-subtle"
+                            }
+                          >
+                            {tk.baseline_passes}/{tk.complete_pairs}
+                          </span>
                         </td>
-                        <td className="px-3 py-2 font-mono text-ink-muted">
-                          {tk.enabled_passes}/{tk.complete_pairs}
+                        <td className="px-2.5 py-2 text-center font-mono text-[11px]">
+                          <span
+                            className={
+                              tk.enabled_passes === tk.complete_pairs && tk.complete_pairs > 0
+                                ? "text-good"
+                                : tk.enabled_passes < tk.baseline_passes
+                                  ? "text-bad"
+                                  : "text-ink-muted"
+                            }
+                          >
+                            {tk.enabled_passes}/{tk.complete_pairs}
+                          </span>
                         </td>
                         <td
-                          className={`px-3 py-2 text-right font-mono font-semibold ${
+                          className={`px-3 py-2 text-right font-mono text-[11px] font-semibold ${
                             (tk.delta ?? 0) > 0
                               ? "text-good"
                               : (tk.delta ?? 0) < 0

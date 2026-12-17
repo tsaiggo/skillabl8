@@ -261,7 +261,7 @@ export function SettingsModal({
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-good px-4 py-2 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-45"
           >
             <Save className="h-3.5 w-3.5" />
             {t(lang, "saveSettings")}
@@ -358,7 +358,7 @@ export function LanUnlockModal({
             type="button"
             disabled={busy || !token.trim()}
             onClick={verify}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-ink py-2.5 text-xs font-semibold text-surface hover:opacity-90 disabled:opacity-45"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-good py-2.5 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-40"
           >
             <KeyRound className="h-3.5 w-3.5" />
             {t(lang, "verifyTokenBtn")}

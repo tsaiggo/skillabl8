@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .agent import Agent, Arm, Completion
+from .agent import Agent, Arm, Completion, SkillRead, SkillReadEvidence
 from .capabilities import TrackId
 from .engine import Experiment, execute
 from .skills import Skill, resolve_skill
@@ -116,7 +116,7 @@ _WORKBENCH_SPECS: tuple[
         "workflow",
         "systematic-debugging",
         "Root-cause debugging workflow before patching.",
-        {"atlas-v1": (1, 5), "atlas-v2": (2, 6), "atlas-mini": (1, 4)},
+        {"atlas-v1": (1, 5), "atlas-v2": (2, 6), "atlas-mini": (2, 3)},
         {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
     ),
     (
@@ -130,8 +130,8 @@ _WORKBENCH_SPECS: tuple[
         "prose",
         "unslop",
         "Remove AI writing patterns while preserving facts.",
-        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (2, 4)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (5, 0)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": False},
     ),
     (
         "tooling",
@@ -162,12 +162,16 @@ class _ScriptedWorkbenchDemo(Demo):
     async def run(self, base: Path, task: Task, model: str) -> Completion:
         enabled = (base / MANIFEST).is_file()
         in_tok, out_tok = _TOKENS[model]
+        read_state: SkillRead = "verified" if enabled else "unknown"
+        read_ev: SkillReadEvidence | None = "api_injected" if enabled else None
         if task.kind == "control":
             ok = self.control_enabled_ok[model] if enabled else True
             return Completion(
                 answer=(task.expect.answer or "CTRL") if ok else "OFF_SCOPE",
                 input_tokens=in_tok[enabled],
                 output_tokens=out_tok[enabled],
+                skill_read=read_state,
+                skill_read_evidence=read_ev,
             )
         idx = int(task.id.rsplit("-", 1)[-1])
         b_pass, e_pass = self.target_scores[model]
@@ -176,6 +180,8 @@ class _ScriptedWorkbenchDemo(Demo):
             answer=(task.expect.answer or "OK") if ok else "MISS",
             input_tokens=in_tok[enabled],
             output_tokens=out_tok[enabled],
+            skill_read=read_state,
+            skill_read_evidence=read_ev,
         )
 
 
@@ -217,6 +223,7 @@ def populate_workbench_demo(store: Store) -> list[dict[str, object]]:
             suite = meta_suite if name == "ticket-code" else _workbench_suite(name)
             agent = _ScriptedWorkbenchDemo(scores, ctrl_ok)
             plan = Experiment(
+                purpose="audit",
                 skill=skill,
                 track=track,
                 suite=suite,
@@ -246,6 +253,7 @@ def populate_workbench_demo(store: Store) -> list[dict[str, object]]:
             {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
         )
         v2_plan = Experiment(
+            purpose="audit",
             skill=v2_skill,
             track="meta",
             suite=meta_suite,

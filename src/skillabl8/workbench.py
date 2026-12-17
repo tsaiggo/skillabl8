@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import inspect
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import subprocess
 import threading
 from collections import defaultdict
 from collections.abc import Callable
@@ -59,17 +61,59 @@ class WorkbenchServer(ThreadingHTTPServer):
     operator_token: str | None = None
 
 
+def _is_usable_lan_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
+        return False
+    # Exclude RFC 2544 benchmark / proxy TUN ranges (198.18.0.0/15) and CGNAT (100.64.0.0/10).
+    if addr in ipaddress.IPv4Network("198.18.0.0/15"):
+        return False
+    if addr in ipaddress.IPv4Network("100.64.0.0/10"):
+        return False
+    return addr.is_private
+
+
 def detect_lan_ip() -> str | None:
-    """Best-effort local LAN IPv4 address lookup without transmitting any packet."""
+    """Best-effort local LAN IPv4 lookup, skipping loopback and proxy TUN (198.18.0.0/15)."""
+    # On macOS, query physical Wi-Fi / Ethernet interfaces first to bypass VPN/Clash TUN routes.
+    if shutil.which("ipconfig"):
+        for iface in ("en0", "en1", "en2", "en3"):
+            try:
+                proc = subprocess.run(
+                    ["ipconfig", "getifaddr", iface],
+                    capture_output=True,
+                    text=True,
+                    timeout=1,
+                    check=False,
+                )
+                candidate = proc.stdout.strip()
+                if candidate and _is_usable_lan_ip(candidate):
+                    return candidate
+            except OSError:
+                break
+    # Fallback: non-transmitting UDP route probe
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("10.255.255.255", 1))
         ip = sock.getsockname()[0]
-        return ip if isinstance(ip, str) and not ip.startswith("127.") else None
+        if isinstance(ip, str) and _is_usable_lan_ip(ip):
+            return ip
     except OSError:
-        return None
+        pass
     finally:
         sock.close()
+    # Last resort: host address list
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if _is_usable_lan_ip(ip):
+                return ip
+    except OSError:
+        pass
+    return None
 
 
 def _saved_review_path(store: Store, run_id: str) -> Path | None:
@@ -533,6 +577,47 @@ def _public_run(
         targets = assess.decision_targets or assess.targets
         reads = assess.decision_reads or assess.target_reads
         total_reads = reads.verified + reads.partial + reads.not_observed + reads.unknown
+        demo_action: str | None = None
+        demo_reason: str | None = None
+        demo_confidence: str | None = None
+        demo_internalized = assess.internalized
+        if report.agent == "demo" and report.purpose == "audit":
+            base_r = targets.baseline_rate
+            delta_r = targets.delta
+            if assess.control_regressions or (delta_r is not None and delta_r <= -0.3):
+                demo_action = "remove"
+                demo_confidence = "medium"
+                demo_reason = f"[Demo] Simulated regression ({(delta_r or 0) * 100:+.1f} pp)" + (
+                    " with adjacent control interference — disable on this model."
+                    if assess.control_regressions
+                    else " — remove on this model."
+                )
+            elif (
+                base_r is not None
+                and base_r >= 0.85
+                and (delta_r is None or delta_r <= 0.05)
+                and reads.verified > 0
+            ):
+                demo_action = "retire"
+                demo_confidence = "high"
+                demo_internalized = True
+                demo_reason = (
+                    f"[Demo] Baseline already passed {base_r * 100:.0f}% with verified reads "
+                    "and no added lift — model internalized this skill."
+                )
+            elif delta_r is not None and delta_r >= 0.35 and reads.verified > 0:
+                demo_action = "keep"
+                demo_confidence = "high"
+                demo_reason = (
+                    f"[Demo] Clear simulated lift ({delta_r * 100:+.1f} pp) with verified reads "
+                    "and zero control regressions."
+                )
+            else:
+                demo_action = "review"
+                demo_confidence = "low"
+                demo_reason = (
+                    "[Demo] Small or mixed simulated difference — needs more repeats or review."
+                )
         tasks_list = [
             {
                 "task_id": tid,
@@ -548,12 +633,12 @@ def _public_run(
             for tid, ts in (targets.per_task or summ.per_task).items()
         ]
         models_data[m] = {
-            "action": dec.action if dec else "review",
+            "action": demo_action or (dec.action if dec else "review"),
             "effect": dec.effect if dec else targets.verdict,
-            "confidence": dec.confidence if dec else assess.confidence,
+            "confidence": demo_confidence or (dec.confidence if dec else assess.confidence),
             "evidence_basis": dec.evidence_basis if dec else assess.evidence_basis,
-            "internalized": assess.internalized,
-            "reason": dec.reason if dec else assess.reason,
+            "internalized": demo_internalized,
+            "reason": demo_reason or (dec.reason if dec else assess.reason),
             "baseline_rate": targets.baseline_rate,
             "enabled_rate": targets.enabled_rate,
             "target_delta": targets.delta,
