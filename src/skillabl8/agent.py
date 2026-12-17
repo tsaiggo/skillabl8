@@ -9,8 +9,17 @@ from .skills import Skill
 from .suite import StrictModel, Task
 
 type Arm = Literal["baseline", "enabled"]
-type SkillRead = Literal["verified", "not_observed", "unknown"]
-type SkillReadEvidence = Literal["codex_cat", "codex_sed", "codex_head"]
+type SkillRead = Literal["verified", "partial", "not_observed", "unknown"]
+type SkillReadEvidence = Literal[
+    "codex_cat",
+    "codex_sed",
+    "codex_head",
+    "codex_chunked",
+    "codex_read",
+    "claude_read",
+    "claude_skill",
+    "api_injected",
+]
 
 
 class Completion(StrictModel):

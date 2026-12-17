@@ -18,7 +18,9 @@ import yaml
 from rich.text import Text
 from typer.core import TyperArgument, TyperCommand, TyperGroup
 
+from . import providers
 from .agent import Agent
+from .agents import build_agent
 from .audit import (
     AuditReport,
     Candidate,
@@ -36,7 +38,7 @@ from .candidates import candidate_skill
 from .capabilities import classify
 from .codex import Codex
 from .demo import EXAMPLE, Demo, comparison
-from .engine import Experiment, Trial, execute, preflight
+from .engine import Experiment, Trial, TrialKey, execute, preflight
 from .evidence import classify_tasks
 from .export import export_html
 from .isolation import check_suite_location
@@ -246,6 +248,45 @@ def _display(
         raise typer.Exit(1)
 
 
+def _build_agent(
+    agent_kind: str,
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+) -> Agent:
+    clean = agent_kind.strip().lower()
+    if clean == "codex":
+        return Codex()
+    return build_agent(clean, provider=provider, base_url=base_url, retries=retries)
+
+
+def _check_run_credentials(
+    agent_kind: str,
+    models: list[str],
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    hint: str = "live trials or omit --run to plan locally",
+) -> None:
+    clean = agent_kind.strip().lower()
+    if clean == "codex":
+        if not os.getenv("CODEX_API_KEY", "").strip():
+            raise ValueError(f"Set CODEX_API_KEY for {hint}")
+        return
+    if clean == "claude":
+        if not os.getenv("ANTHROPIC_API_KEY", "").strip():
+            raise ValueError("Set ANTHROPIC_API_KEY for isolated Claude Code execution")
+        return
+    if clean == "api":
+        for m in models:
+            providers.check_credentials(
+                m, provider=provider, base_url=base_url, purpose="live trials"
+            )
+        return
+    raise ValueError("Unknown --agent. Choose codex, claude or api.")
+
+
 def _run(
     agent: Agent,
     plan: Experiment,
@@ -254,6 +295,9 @@ def _run(
     dry_run: bool = False,
     *,
     html: Path | None = None,
+    retries: int = 0,
+    max_tokens: int | None = None,
+    existing: dict[TrialKey, Trial] | None = None,
 ) -> None:
     store = Store(data_dir)
     if store.root.is_relative_to(plan.skill.path):
@@ -302,7 +346,16 @@ def _run(
                 update(trial)
 
         try:
-            asyncio.run(execute(agent, plan, record))
+            asyncio.run(
+                execute(
+                    agent,
+                    plan,
+                    record,
+                    retries=retries,
+                    max_tokens=max_tokens,
+                    existing=existing,
+                )
+            )
         except ExceptionGroup as exc:
             raise RuntimeError(f"Run interrupted: {exc.exceptions[0]}") from exc
     _display(store.report(plan.id), as_json, html=html)
@@ -311,6 +364,48 @@ def _run(
 Models = Annotated[
     list[str] | None,
     typer.Option("--model", "-m", metavar="ID", help="Model to test. Repeat for more."),
+]
+AgentOption = Annotated[
+    str,
+    typer.Option("--agent", metavar="KIND", help="Isolated runner: codex, claude or api."),
+]
+ProviderOption = Annotated[
+    str | None,
+    typer.Option(
+        "--provider",
+        metavar="VENDOR",
+        help="Model API vendor: openai, anthropic, gemini or openai-compat.",
+    ),
+]
+BaseUrlOption = Annotated[
+    str | None,
+    typer.Option(
+        "--base-url",
+        metavar="URL",
+        help="HTTPS (or loopback) base URL for openai-compat provider.",
+    ),
+]
+RetriesOption = Annotated[
+    int,
+    typer.Option(
+        "--retries", min=0, max=5, metavar="N", help="Retries on transient 429/5xx/timeouts."
+    ),
+]
+MaxTokensOption = Annotated[
+    int | None,
+    typer.Option(
+        "--max-tokens",
+        min=1,
+        metavar="N",
+        help="Stop launching new pairs once tokens spent reach N.",
+    ),
+]
+AllowExternalOption = Annotated[
+    bool,
+    typer.Option(
+        "--allow-external",
+        help="Opt in to run a skill with detected external/tool dependencies on a reviewed suite.",
+    ),
 ]
 Run = Annotated[bool, typer.Option("--run", help="Allow paid trials on trusted inputs.")]
 AuthorEvals = Annotated[
@@ -352,6 +447,11 @@ def _finish_audit(
     data_dir: Path,
     as_json: bool,
     details: bool,
+    agent_kind: str = "codex",
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+    max_tokens: int | None = None,
 ) -> None:
     if report.mode != "plan" and report.trials_per_model:
         if report.mode == "run":
@@ -360,16 +460,17 @@ def _finish_audit(
                     f"Planned {report.planned_trials} trials exceed --max-trials {max_trials}. "
                     "Reduce the scope or explicitly raise the limit."
                 )
-            if not os.getenv("CODEX_API_KEY", "").strip():
-                raise ValueError("Set CODEX_API_KEY for live trials or omit --run to plan locally")
+            _check_run_credentials(agent_kind, report.models, provider=provider, base_url=base_url)
         asyncio.run(
             run_audit(
                 report,
                 candidates,
-                Codex(),
+                _build_agent(agent_kind, provider=provider, base_url=base_url, retries=retries),
                 Store(data_dir),
                 jobs=jobs,
                 trial_timeout=timeout,
+                retries=retries,
+                max_tokens=max_tokens,
                 progress=None if as_json else Terminal(stderr=True).line,
             )
         )
@@ -491,6 +592,12 @@ def try_skill(
     details: Details = False,
     runs: Runs = 1,
     max_trials: MaxTrials = 100,
+    max_tokens: MaxTokensOption = None,
+    retries: RetriesOption = 0,
+    agent: AgentOption = "codex",
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    allow_external: AllowExternalOption = False,
     jobs: Jobs = 1,
     timeout: Timeout = 180,
     data_dir: DataDir = DEFAULT_DIR,
@@ -506,7 +613,13 @@ def try_skill(
                 raise ValueError("Skill hash mismatch. Review the candidate again.")
             ref = source if source.startswith("github:") else None
             candidate = prepare_try(
-                skill, tasks, ref, suite_path=suite, author_evals=author_evals, benchmarks=benchmark
+                skill,
+                tasks,
+                ref,
+                suite_path=suite,
+                author_evals=author_evals,
+                benchmarks=benchmark,
+                allow_external=allow_external,
             )
             report = summarize(
                 [candidate], [], models, runs, run=run, dry_run=dry_run, purpose="try"
@@ -522,6 +635,11 @@ def try_skill(
                 data_dir=data_dir,
                 as_json=as_json,
                 details=details,
+                agent_kind=agent,
+                provider=provider,
+                base_url=base_url,
+                retries=retries,
+                max_tokens=max_tokens,
             )
 
 
@@ -568,6 +686,12 @@ def audit(
     details: Details = False,
     runs: Runs = 1,
     max_trials: MaxTrials = 100,
+    max_tokens: MaxTokensOption = None,
+    retries: RetriesOption = 0,
+    agent: AgentOption = "codex",
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    allow_external: AllowExternalOption = False,
     jobs: Jobs = 1,
     timeout: Timeout = 180,
     data_dir: DataDir = DEFAULT_DIR,
@@ -589,7 +713,12 @@ def audit(
         if suite and not roots:
             raise ValueError("--suite requires one explicit skill directory.")
         candidates, warnings = prepare(
-            roots or default_roots(), plan, suite, author_evals=author_evals, benchmarks=benchmark
+            roots or default_roots(),
+            plan,
+            suite,
+            author_evals=author_evals,
+            benchmarks=benchmark,
+            allow_external=allow_external,
         )
         report = summarize(
             candidates,
@@ -611,42 +740,109 @@ def audit(
             data_dir=data_dir,
             as_json=as_json,
             details=details,
+            agent_kind=agent,
+            provider=provider,
+            base_url=base_url,
+            retries=retries,
+            max_tokens=max_tokens,
         )
 
 
-@app.command("eval", cls=Command, short_help="Run paired Codex trials on one or more models.")
+@app.command("eval", cls=Command, short_help="Run paired agent trials on one or more models.")
 def evaluate(
     skill: Annotated[
-        str, typer.Argument(metavar="SKILL", help="Skill name, directory or SKILL.md.")
-    ],
+        str | None, typer.Argument(metavar="SKILL", help="Skill name, directory or SKILL.md.")
+    ] = None,
     suite: Annotated[
-        Path, typer.Option("--suite", "-s", metavar="FILE", help="YAML or JSON task suite.")
-    ],
+        Path | None, typer.Option("--suite", "-s", metavar="FILE", help="YAML or JSON task suite.")
+    ] = None,
     model: Annotated[
-        list[str],
-        typer.Option("--model", "-m", metavar="ID", help="Codex model ID. Repeat for more models."),
-    ],
+        list[str] | None,
+        typer.Option("--model", "-m", metavar="ID", help="Model ID. Repeat for more models."),
+    ] = None,
+    resume: Annotated[
+        str | None,
+        typer.Option(
+            "--resume", metavar="RUN_ID", help="Resume an incomplete run, reusing valid trials."
+        ),
+    ] = None,
     runs: Annotated[int, typer.Option(min=1, metavar="N", help="Repeats per task and model.")] = 1,
     jobs: Annotated[int, typer.Option(min=1, metavar="N", help="Concurrent pairs.")] = 1,
     timeout: Annotated[
-        int, typer.Option(min=1, metavar="SEC", help="Seconds per Codex execution.")
+        int, typer.Option(min=1, metavar="SEC", help="Seconds per agent execution.")
     ] = 180,
+    retries: RetriesOption = 0,
+    max_tokens: MaxTokensOption = None,
+    agent: AgentOption = "codex",
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    allow_external: AllowExternalOption = False,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Verify Codex discovery without calling a model.")
+        bool, typer.Option("--dry-run", help="Verify isolation without calling a model.")
     ] = False,
     data_dir: DataDir = DEFAULT_DIR,
     as_json: JsonFlag = False,
 ) -> None:
-    """Run paired Codex trials. Live runs use an API key and may incur charges."""
+    """Run paired trials. Live runs use credentials and may incur charges."""
     with _errors():
+        existing: dict[TrialKey, Trial] | None = None
+        if resume is not None:
+            if skill is not None or suite is not None or model is not None:
+                raise ValueError("Use --resume RUN_ID alone without SKILL, --suite or --model.")
+            prev, existing = Store(data_dir).load_for_resume(resume)
+            runner_kind = agent if agent != "codex" else prev.agent
+            runner = _build_agent(
+                runner_kind, provider=provider, base_url=base_url, retries=retries
+            )
+            plan = Experiment(
+                **prev.model_dump(
+                    exclude={
+                        "id",
+                        "created",
+                        "resumed_from",
+                        "agent",
+                        "agent_version",
+                        "jobs",
+                        "timeout",
+                    }
+                ),
+                resumed_from=prev.id,
+                agent=runner.name,
+                agent_version=runner.version,
+                jobs=jobs,
+                timeout=timeout,
+            )
+            if not dry_run:
+                _check_run_credentials(
+                    runner_kind,
+                    plan.models,
+                    provider=provider,
+                    base_url=base_url,
+                    hint="live trials, or use --dry-run for a free preflight",
+                )
+            _run(
+                runner,
+                plan,
+                data_dir,
+                as_json,
+                dry_run,
+                retries=retries,
+                max_tokens=max_tokens,
+                existing=existing,
+            )
+            return
+        if skill is None or suite is None or not model:
+            raise ValueError(
+                "Provide SKILL, --suite FILE and at least one --model ID (or --resume RUN_ID)."
+            )
         tasks = load_suite(suite.expanduser())
         selected = resolve_skill(skill, default_roots())
-        validate_benchmark(selected, tasks)
+        validate_benchmark(selected, tasks, allow_external=allow_external)
         check_suite_location(selected, tasks, suite)
         evidence = classify_tasks(
             selected, tasks, author_inputs=None if tasks.author else inspect_author(selected).tasks
         )
-        agent = Codex()
+        runner = _build_agent(agent, provider=provider, base_url=base_url, retries=retries)
         plan = Experiment(
             skill=selected,
             suite=tasks,
@@ -656,18 +852,30 @@ def evaluate(
                 "generated" if tasks.generation else "benchmark" if tasks.benchmark else "manual"
             ),
             task_evidence=evidence,
-            agent=agent.name,
-            agent_version=agent.version,
+            agent=runner.name,
+            agent_version=runner.version,
             models=model,
             runs=runs,
             timeout=timeout,
             jobs=jobs,
         )
-        if not dry_run and not os.getenv("CODEX_API_KEY", "").strip():
-            raise ValueError(
-                "Set CODEX_API_KEY for live trials, or use --dry-run for a free preflight"
+        if not dry_run:
+            _check_run_credentials(
+                agent,
+                plan.models,
+                provider=provider,
+                base_url=base_url,
+                hint="live trials, or use --dry-run for a free preflight",
             )
-        _run(agent, plan, data_dir, as_json, dry_run)
+        _run(
+            runner,
+            plan,
+            data_dir,
+            as_json,
+            dry_run,
+            retries=retries,
+            max_tokens=max_tokens,
+        )
 
 
 @app.command(cls=Command, short_help="Try a sample offline. No API key needed.")
@@ -702,9 +910,17 @@ def demo(
 @app.command(cls=Command, short_help="Preview or run a blind LLM judge on open-ended cases.")
 def judge(
     run_id: Annotated[str, typer.Argument(metavar="RUN_ID", help="Completed experiment.")],
-    model: Annotated[str, typer.Option("--model", "-m", help="OpenAI judge model ID.")],
+    model: Annotated[
+        str,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Judge model ID (e.g. gpt-5.4, anthropic:claude-sonnet-4-5, gemini:gemini-2.5-pro).",
+        ),
+    ],
     run: Annotated[
-        bool, typer.Option("--run", help="Send private case data and answers to OpenAI. Paid.")
+        bool,
+        typer.Option("--run", help="Send private case data and answers to the provider. Paid."),
     ] = False,
     output: Annotated[
         Path | None, typer.Option("--output", "-o", metavar="FILE", help="New private judge file.")
@@ -712,6 +928,9 @@ def judge(
     resume: Annotated[
         Path | None, typer.Option("--resume", metavar="FILE", help="Reuse a verified partial file.")
     ] = None,
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    retries: RetriesOption = 0,
     max_calls: Annotated[
         int, typer.Option("--max-calls", min=1, help="Maximum requests for this invocation.")
     ] = 100,
@@ -740,6 +959,9 @@ def judge(
                 max_calls=max_calls,
                 timeout=timeout,
                 progress=progress,
+                provider=provider,
+                base_url=base_url,
+                retries=retries,
             )
         if as_json:
             typer.echo(result.model_dump_json())

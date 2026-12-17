@@ -8,11 +8,12 @@ import json
 import math
 import os
 import re
-import resource
 import select
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -21,10 +22,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Final, Literal
+from urllib.parse import urlparse
 
 from pydantic import Field
 
 from .suite import Fingerprint, StrictModel
+
+try:
+    import resource as _resource
+except ImportError:  # Windows
+    _resource = None  # type: ignore[assignment]
 
 MAX_HTML_BYTES: Final[int] = 512 * 1024
 MAX_CAPTURE_HEIGHT: Final[int] = 3600
@@ -64,7 +71,13 @@ _CANDIDATE_PATHS: Final[tuple[str, ...]] = (
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
+_WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_DEVTOOLS_WS_RE = re.compile(r"DevTools listening on (ws://127\.0\.0\.1:\d+/devtools/browser/\S+)")
 
 # Trusted measurement expression run via CDP while candidate page scripts stay disabled.
 _INSPECT_JS: Final[str] = r"""(() => {
@@ -289,30 +302,181 @@ def _close_extra_fds(keep_below: int) -> None:
                         with suppress(OSError):
                             os.close(fd)
             return
-    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    cap = 4096 if soft == resource.RLIM_INFINITY else min(int(soft), 4096)
+    if _resource is None:
+        return
+    soft, _ = _resource.getrlimit(_resource.RLIMIT_NOFILE)
+    cap = 4096 if soft == _resource.RLIM_INFINITY else min(int(soft), 4096)
     os.closerange(keep_below, cap)
 
 
-class _BrowserSession:
-    """Single headless Chromium instance controlled over an isolated CDP pipe."""
+def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
+    """Encode one RFC 6455 masked client frame."""
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    length = len(payload)
+    if length < 126:
+        header.append(0x80 | length)
+    elif length < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", length))
+    mask = os.urandom(4)
+    header.extend(mask)
+    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    return bytes(header) + masked
 
-    def __init__(self, browser: Path, timeout: int = DEFAULT_TIMEOUT) -> None:
-        if os.name != "posix":
-            raise ValueError("Visual rendering over isolated CDP pipes currently requires POSIX.")
+
+class _LoopbackWebSocket:
+    """Minimal stdlib RFC 6455 text client restricted strictly to 127.0.0.1 CDP endpoints."""
+
+    def __init__(self, ws_url: str, deadline: float) -> None:
+        parsed = urlparse(ws_url)
+        if parsed.scheme != "ws" or parsed.hostname != "127.0.0.1" or not parsed.port:
+            raise RuntimeError("Refusing non-loopback DevTools endpoint.")
+        remaining = max(0.5, deadline - time.monotonic())
+        self._sock = socket.create_connection(("127.0.0.1", parsed.port), timeout=remaining)
+        self._buf = bytearray()
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        path = parsed.path or "/"
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{parsed.port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        self._sock.sendall(handshake)
+        while b"\r\n\r\n" not in self._buf:
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("DevTools WebSocket closed during handshake.")
+            self._buf.extend(chunk)
+        idx = self._buf.index(b"\r\n\r\n")
+        head = bytes(self._buf[:idx]).decode("latin-1")
+        del self._buf[: idx + 4]
+        expected_accept = base64.b64encode(
+            hashlib.sha1(key.encode("ascii") + _WS_GUID).digest()
+        ).decode("ascii")
+        if " 101 " not in head.splitlines()[0] or expected_accept not in head:
+            raise RuntimeError("DevTools WebSocket handshake rejected.")
+
+    def close(self) -> None:
+        with suppress(OSError):
+            self._sock.close()
+
+    def send_text(self, text: str) -> None:
+        self._sock.sendall(_ws_encode_frame(0x1, text.encode("utf-8")))
+
+    def _read_exact(self, n: int, deadline: float) -> bytes | None:
+        while len(self._buf) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self._sock.settimeout(remaining)
+            try:
+                chunk = self._sock.recv(65536)
+            except TimeoutError:
+                return None
+            if not chunk:
+                raise RuntimeError("Headless browser WebSocket closed unexpectedly.")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def recv_text(self, deadline: float) -> str | None:
+        fragments: list[bytes] = []
+        while True:
+            head = self._read_exact(2, deadline)
+            if head is None:
+                return None
+            b0, b1 = head[0], head[1]
+            fin = bool(b0 & 0x80)
+            opcode = b0 & 0x0F
+            masked = bool(b1 & 0x80)
+            length = b1 & 0x7F
+            if length == 126:
+                ext = self._read_exact(2, deadline)
+                if ext is None:
+                    return None
+                length = struct.unpack("!H", ext)[0]
+            elif length == 127:
+                ext = self._read_exact(8, deadline)
+                if ext is None:
+                    return None
+                length = struct.unpack("!Q", ext)[0]
+            mask = self._read_exact(4, deadline) if masked else b""
+            if mask is None:
+                return None
+            data = self._read_exact(length, deadline) if length else b""
+            if data is None:
+                return None
+            if masked:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            if opcode == 0x8:
+                raise RuntimeError("Headless browser closed the DevTools connection.")
+            if opcode == 0x9:
+                self._sock.sendall(_ws_encode_frame(0xA, data))
+                continue
+            if opcode == 0xA:
+                continue
+            fragments.append(data)
+            if fin:
+                return b"".join(fragments).decode("utf-8")
+
+
+class _BrowserSession:
+    """Single headless Chromium instance via POSIX CDP pipe or Windows loopback WebSocket."""
+
+    def __init__(
+        self,
+        browser: Path,
+        timeout: int = DEFAULT_TIMEOUT,
+        *,
+        transport: Literal["auto", "pipe", "loopback"] = "auto",
+    ) -> None:
         self.browser = browser
         self.timeout = timeout
+        self.transport: Literal["pipe", "loopback"] = (
+            ("pipe" if os.name == "posix" else "loopback") if transport == "auto" else transport
+        )
+        if self.transport == "pipe" and os.name != "posix":
+            raise ValueError("Pipe CDP transport requires POSIX; use loopback on Windows.")
         self._tmpdir = TemporaryDirectory(prefix="skillabl8-visual-")
         self._proc: subprocess.Popen[bytes] | None = None
         self._w_fd: int | None = None
         self._r_fd: int | None = None
+        self._ws: _LoopbackWebSocket | None = None
         self._buf = bytearray()
         self._next_id = 0
         self.renderer = "Chromium"
 
-    def __enter__(self) -> _BrowserSession:
-        profile = Path(self._tmpdir.name) / "profile"
-        profile.mkdir(mode=0o700)
+    def _base_flags(self, profile: Path) -> list[str]:
+        rules = (
+            "MAP * ~NOTFOUND" if self.transport == "pipe" else "MAP * ~NOTFOUND,EXCLUDE 127.0.0.1"
+        )
+        return [
+            str(self.browser),
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--mute-audio",
+            "--hide-scrollbars",
+            "--force-color-profile=srgb",
+            f"--host-resolver-rules={rules}",
+            "--proxy-server=http://127.0.0.1:0",
+            f"--user-data-dir={profile}",
+        ]
+
+    def _start_pipe(self, profile: Path) -> None:
         r_in, w_in = os.pipe()
         r_out, w_out = os.pipe()
 
@@ -328,26 +492,7 @@ class _BrowserSession:
             os.close(t_out)
             _close_extra_fds(5)
 
-        cmd = [
-            str(self.browser),
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-component-update",
-            "--disable-default-apps",
-            "--mute-audio",
-            "--hide-scrollbars",
-            "--force-color-profile=srgb",
-            "--host-resolver-rules=MAP * ~NOTFOUND",
-            "--proxy-server=http://127.0.0.1:0",
-            f"--user-data-dir={profile}",
-            "--remote-debugging-pipe",
-            "about:blank",
-        ]
+        cmd = [*self._base_flags(profile), "--remote-debugging-pipe", "about:blank"]
         try:
             self._proc = subprocess.Popen(
                 cmd,
@@ -362,8 +507,55 @@ class _BrowserSession:
             os.close(w_out)
         self._w_fd = w_in
         self._r_fd = r_out
+
+    def _start_loopback(self, profile: Path, deadline: float) -> None:
+        cmd = [
+            *self._base_flags(profile),
+            "--remote-debugging-port=0",
+            "--remote-debugging-address=127.0.0.1",
+            "about:blank",
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=os.name == "posix",
+        )
+        assert self._proc.stderr is not None
+        ws_url: str | None = None
+        err_fd = self._proc.stderr.fileno()
+        buf = bytearray()
+        while time.monotonic() < deadline:
+            if os.name == "posix":
+                remaining = max(0.05, deadline - time.monotonic())
+                ready, _, _ = select.select([err_fd], [], [], remaining)
+                if not ready:
+                    continue
+                chunk = os.read(err_fd, 4096)
+            else:
+                chunk = self._proc.stderr.readline()
+            if not chunk:
+                break
+            buf.extend(chunk)
+            text = buf.decode("utf-8", errors="replace")
+            if match := _DEVTOOLS_WS_RE.search(text):
+                ws_url = match[1]
+                break
+        if ws_url is None:
+            raise RuntimeError("Headless browser did not expose a local DevTools endpoint.")
+        self._ws = _LoopbackWebSocket(ws_url, deadline)
+
+    def __enter__(self) -> _BrowserSession:
+        profile = Path(self._tmpdir.name) / "profile"
+        profile.mkdir(mode=0o700)
+        deadline = time.monotonic() + self.timeout
         try:
-            info = self._call("Browser.getVersion", deadline=time.monotonic() + self.timeout)
+            if self.transport == "pipe":
+                self._start_pipe(profile)
+            else:
+                self._start_loopback(profile, deadline)
+            info = self._call("Browser.getVersion", deadline=deadline)
             product = info.get("product")
             if isinstance(product, str) and product.strip():
                 self.renderer = product.strip()[:128]
@@ -376,6 +568,9 @@ class _BrowserSession:
         self.close()
 
     def close(self) -> None:
+        if self._ws is not None:
+            self._ws.close()
+            self._ws = None
         for fd in (self._w_fd, self._r_fd):
             if fd is not None:
                 with suppress(OSError):
@@ -383,9 +578,15 @@ class _BrowserSession:
         self._w_fd = None
         self._r_fd = None
         if self._proc is not None:
+            if self._proc.stderr is not None:
+                with suppress(OSError):
+                    self._proc.stderr.close()
             if self._proc.poll() is None:
                 with suppress(ProcessLookupError, OSError):
-                    os.killpg(self._proc.pid, signal.SIGKILL)
+                    if os.name == "posix":
+                        os.killpg(self._proc.pid, signal.SIGKILL)
+                    else:
+                        self._proc.kill()
             with suppress(OSError, subprocess.SubprocessError):
                 self._proc.wait(timeout=5)
             self._proc = None
@@ -393,14 +594,18 @@ class _BrowserSession:
             self._tmpdir.cleanup()
 
     def _send(self, method: str, params: dict | None = None, session_id: str | None = None) -> int:
-        assert self._w_fd is not None
         self._next_id += 1
         req: dict[str, object] = {"id": self._next_id, "method": method}
         if params is not None:
             req["params"] = params
         if session_id is not None:
             req["sessionId"] = session_id
-        payload = json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\x00"
+        encoded = json.dumps(req, separators=(",", ":"))
+        if self._ws is not None:
+            self._ws.send_text(encoded)
+            return self._next_id
+        assert self._w_fd is not None
+        payload = encoded.encode("utf-8") + b"\x00"
         view = memoryview(payload)
         while view:
             written = os.write(self._w_fd, view)
@@ -410,6 +615,14 @@ class _BrowserSession:
         return self._next_id
 
     def _read_message(self, deadline: float) -> dict | None:
+        if self._ws is not None:
+            text = self._ws.recv_text(deadline)
+            if text is None:
+                return None
+            msg = json.loads(text)
+            if not isinstance(msg, dict):
+                raise RuntimeError("Malformed response from headless browser.")
+            return msg
         assert self._r_fd is not None
         while b"\x00" not in self._buf:
             remaining = deadline - time.monotonic()

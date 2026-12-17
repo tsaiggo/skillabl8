@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .advice import GROUP_NOTE, Assessment, Reads, assess
+from .advice import GROUP_NOTE, Assessment, Reads, assess, assess_blind
 from .agent import Arm
 from .analysis import Pair, Summary, analyze
 from .author import AuthorInfo, AuthorResult, frozen_info
@@ -206,10 +206,11 @@ class Store:
                 digest.update(line)
                 t = Trial.model_validate_json(line)
                 read = t.skill_read == "verified"
+                observed = t.skill_read in ("verified", "partial")
                 if (
-                    read != (t.skill_read_evidence is not None)
+                    observed != (t.skill_read_evidence is not None)
                     or read != (t.loaded is True)
-                    or (read and (t.arm != "enabled" or t.visible is not True))
+                    or (observed and (t.arm != "enabled" or t.visible is not True))
                     or (t.arm == "baseline" and t.skill_read != "unknown")
                 ):
                     raise ValueError("Invalid skill read evidence")
@@ -239,6 +240,14 @@ class Store:
         if len(actual) != plan.count:
             errors.append(f"{plan.count - len(actual)} missing trials")
         return plan, actual, checksum, errors
+
+    def load_for_resume(self, run_id: str) -> tuple[Experiment, dict[Key, Trial]]:
+        """Verify an incomplete run and return its manifest plus all valid successful trials."""
+        plan, actual, checksum, errors = self._verified(run_id)
+        if not errors and checksum is not None:
+            raise ValueError("Run is already complete. Nothing to resume.")
+        reusable = {key: trial for key, trial in actual.items() if trial.error is None}
+        return plan, reusable
 
     def judge(self, run_id: str) -> Judge:
         plan, actual, checksum, errors = self._verified(run_id)
@@ -334,18 +343,57 @@ class Store:
             m: author_results[m].scored if author_only else analyze(p, withhold=warning)
             for m, p in pairs.items()
         }
-        assessments = {
-            m: assess(
-                plan.suite,
-                pairs[m],
-                complete[m, "enabled"],
-                finalized=checksum is not None,
-                synthetic=plan.agent == "demo",
-                evidence=plan.task_evidence,
-                model=m,
-            )
-            for m in plan.models
-        }
+        assessments: dict[str, Assessment] = {}
+        blind_graded = (
+            not has_automatic
+            and not author_only
+            and manifest is not None
+            and (review_in is not None or judge_in is not None)
+        )
+        for m in plan.models:
+            if blind_graded and manifest is not None:
+                t_pairs = [p for slug in manifest.packs for p in packs[m, slug, False].scored]
+                c_pairs = [p for slug in manifest.packs for p in packs[m, slug, True].scored]
+                pending_count = sum(
+                    packs[m, slug, is_ctrl].pending
+                    for slug in manifest.packs
+                    for is_ctrl in (False, True)
+                )
+                blocked_reason: str | None = None
+                if judge is not None:
+                    if m in judge.overlaps:
+                        blocked_reason = (
+                            "Same model used for judging and evaluation. "
+                            "Use a cross-family judge or human blind review before deciding."
+                        )
+                    elif judge.generator_overlap is True:
+                        blocked_reason = "Judge model overlaps case generator. Review only."
+                    elif judge.status != "complete" or judge.pending_pairs:
+                        blocked_reason = (
+                            "Judge run is partial or has uncertain/conflicting pairs. Review only."
+                        )
+                assessments[m] = assess_blind(
+                    plan.suite,
+                    t_pairs,
+                    c_pairs,
+                    complete[m, "enabled"],
+                    basis="llm_judge" if judge is not None else "human_review",
+                    finalized=checksum is not None,
+                    synthetic=plan.agent == "demo",
+                    evidence=plan.task_evidence,
+                    judge_blocked_reason=blocked_reason,
+                    pending_pairs=pending_count,
+                )
+            else:
+                assessments[m] = assess(
+                    plan.suite,
+                    pairs[m],
+                    complete[m, "enabled"],
+                    finalized=checksum is not None,
+                    synthetic=plan.agent == "demo",
+                    evidence=plan.task_evidence,
+                    model=m,
+                )
         metrics: dict[str, dict[Arm, Metrics]] = {
             m: {a: _metrics(complete[m, a]) for a in ARMS} for m in plan.models
         }

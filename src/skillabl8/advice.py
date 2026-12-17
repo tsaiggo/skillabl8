@@ -10,7 +10,9 @@ from .engine import Trial
 from .evidence import TaskEvidence
 from .suite import Suite
 
-type Recommendation = Literal["keep", "optimize", "disable", "insufficient_evidence"]
+type Recommendation = Literal["keep", "optimize", "disable", "redundant", "insufficient_evidence"]
+type Confidence = Literal["high", "medium", "low"]
+type EvidenceBasis = Literal["objective", "human_review", "llm_judge", "none"]
 GROUP_NOTE = "Repeated scenario families. Use the family-level effect for decisions."
 OVERLAP_NOTE = (
     "The same model helped generate these cases and was evaluated. "
@@ -20,6 +22,7 @@ OVERLAP_NOTE = (
 
 class Reads(BaseModel):
     verified: int = 0
+    partial: int = 0
     not_observed: int = 0
     unknown: int = 0
 
@@ -27,6 +30,9 @@ class Reads(BaseModel):
 class Assessment(BaseModel):
     generator_overlap: bool = False
     recommendation: Recommendation
+    confidence: Confidence = "low"
+    evidence_basis: EvidenceBasis = "objective"
+    internalized: bool = False
     reason: str
     reads: Reads
     target_reads: Reads
@@ -62,9 +68,17 @@ def _advice(
     if not targets.tasks:
         return unsure, "Add target tasks to assess skill relevance."
     if not reads.verified:
+        if reads.partial:
+            return (
+                unsure,
+                "Skill was only partially read on target tasks. Inspect whether key sections were missed.",
+            )
         if reads.unknown:
             return unsure, "Target read evidence is missing or ambiguous. Skill use is unknown."
-        return unsure, "No read observed on target tasks. Check discovery and task relevance."
+        return (
+            unsure,
+            "No read observed (skill was not triggered on target tasks). Check SKILL.md description and discovery cues.",
+        )
     if controls is None:
         return unsure, "Target read observed. Add controls to test for interference."
     if weak_checks:
@@ -242,9 +256,31 @@ def assess(
         and not regressions
         and not controls.task_wins
     )
+    internalized = bool(
+        can_defer and target.baseline_rate is not None and target.baseline_rate >= 0.85
+    )
+    if internalized:
+        decision = "redundant"
+        reason = (
+            "Baseline already solves these tasks with verified skill reads and no observed gain. "
+            "Likely internalized on this model."
+        )
+    elif can_defer and target.baseline_rate == 0.0:
+        can_defer = False
+        decision = "insufficient_evidence"
+        reason = "Both arms failed every target task. Check task difficulty or skill fit."
+    basis_kind: EvidenceBasis = "none" if not target_ids else "objective"
+    confidence: Confidence = (
+        "high"
+        if decision in ("keep", "disable", "redundant")
+        else ("medium" if decision == "optimize" else "low")
+    )
     return Assessment(
         generator_overlap=overlap,
         recommendation=decision,
+        confidence=confidence,
+        evidence_basis=basis_kind,
+        internalized=internalized,
         reason=reason,
         reads=reads,
         target_reads=target_reads,
@@ -258,4 +294,130 @@ def assess(
         controls=controls,
         control_regressions=regressions,
         unverified_changes=unverified,
+    )
+
+
+def assess_blind(
+    suite: Suite,
+    target_pairs: list[Pair],
+    control_pairs: list[Pair],
+    enabled: list[Trial],
+    *,
+    basis: Literal["human_review", "llm_judge"],
+    finalized: bool,
+    synthetic: bool,
+    evidence: TaskEvidence | None,
+    judge_blocked_reason: str | None = None,
+    pending_pairs: int = 0,
+) -> Assessment:
+    """Assess shared qualitative or visual benchmarks graded by blind review or cross-family judge."""
+    rubrics = suite.benchmark.rubrics if suite.benchmark else {}
+    target_ids = {tid for tid, r in rubrics.items() if not r.control}
+    control_ids = {tid for tid, r in rubrics.items() if r.control}
+    target = analyze(target_pairs)
+    controls = analyze(control_pairs) if control_pairs else None
+    by_task = {tid: Counter[str]() for tid in target_ids | control_ids}
+    scoped = [t for t in enabled if t.task_id in by_task]
+    for row in scoped:
+        by_task[row.task_id][row.skill_read] += 1
+    reads = Reads(**Counter(row.skill_read for row in scoped))
+    target_reads = Reads(**Counter(row.skill_read for row in scoped if row.task_id in target_ids))
+    control_reads = Reads(**Counter(row.skill_read for row in scoped if row.task_id in control_ids))
+    regressions = [
+        task
+        for task, result in (controls.per_task.items() if controls else [])
+        if result.enabled_passes < result.baseline_passes
+    ]
+    source_label = "blind human review" if basis == "human_review" else "cross-family LLM judge"
+    decision: Recommendation = "insufficient_evidence"
+    confidence: Confidence = "low"
+    internalized = False
+    can_defer = False
+    reason = f"Awaiting complete {source_label} before deciding."
+
+    if synthetic or not finalized:
+        reason = "Unfinished or synthetic run cannot support a blind-review decision."
+    elif evidence is None or evidence.duplicates or not evidence.provenance_checked:
+        reason = (evidence.warning if evidence else None) or "Review task provenance."
+    elif judge_blocked_reason:
+        reason = judge_blocked_reason
+    elif pending_pairs or target.incomplete_pairs or (controls and controls.incomplete_pairs):
+        reason = "Some blind-review pairs remain pending or incomplete."
+    elif target.tasks < 3:
+        reason = "Need at least 3 graded target tasks for a blind-review recommendation."
+    elif target_reads.verified != target.complete_pairs:
+        if target_reads.partial:
+            reason = "Skill was only partially read on target tasks."
+        elif target_reads.unknown:
+            reason = "Target read evidence is ambiguous. Skill use is unknown."
+        else:
+            reason = "Skill was not triggered on target tasks. Check SKILL.md description."
+    elif controls is None or not controls.baseline_rate:
+        reason = "Need passing baseline controls to guard against side effects."
+    else:
+        tier: Confidence = "medium" if target.tasks >= 6 else "low"
+        delta = target.delta or 0.0
+        strong_gain = target.verdict == "beneficial" or (
+            target.task_wins >= 3 and target.task_losses == 0 and delta >= 0.5
+        )
+        strong_loss = target.verdict == "harmful" or (
+            target.task_losses >= 3 and target.task_wins == 0 and delta <= -0.5
+        )
+        if strong_loss:
+            if controls.task_wins:
+                reason = "Targets declined while controls improved. Check task roles."
+            elif target.task_wins:
+                decision = "optimize"
+                confidence = tier
+                reason = f"Mixed {source_label} results with overall regression. Narrow scope."
+            else:
+                decision = "disable"
+                confidence = tier
+                reason = f"Targets regressed under {source_label} with verified process reads."
+        elif strong_gain:
+            if regressions or target.task_losses:
+                decision = "optimize"
+                confidence = tier
+                reason = f"Target gains under {source_label} came with regressions."
+            else:
+                decision = "keep"
+                confidence = tier
+                reason = f"Targets improved under {source_label} with verified reads and no control regressions."
+        elif (
+            target.ties == target.complete_pairs
+            and not regressions
+            and not controls.task_wins
+            and target.baseline_rate is not None
+            and target.baseline_rate >= 0.85
+        ):
+            decision = "redundant"
+            confidence = tier
+            internalized = True
+            can_defer = True
+            reason = (
+                f"Baseline already passes under {source_label} with verified reads and no lift. "
+                "Likely internalized on this model."
+            )
+        else:
+            reason = f"No clear directional effect under {source_label}."
+
+    return Assessment(
+        generator_overlap=False,
+        recommendation=decision,
+        confidence=confidence,
+        evidence_basis=basis,
+        internalized=internalized,
+        reason=reason,
+        reads=reads,
+        target_reads=target_reads,
+        decision_reads=None,
+        control_reads=control_reads,
+        reads_by_task={key: Reads(**value) for key, value in by_task.items()},
+        evaluators={t.id: t.expect.evaluators for t in suite.tasks if t.id in by_task},
+        targets=target,
+        decision_targets=None,
+        can_defer=can_defer,
+        controls=controls,
+        control_regressions=regressions,
+        unverified_changes=[],
     )

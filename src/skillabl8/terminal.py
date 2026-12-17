@@ -30,8 +30,20 @@ from .suite import Generation
 type Part = str | tuple[str, str] | Text
 ACCENT = "bold cyan"
 DOT = ("  ·  ", MUTED)
-VERDICTS = {"beneficial": ("↑", GOOD), "harmful": ("↓", BAD), "inconclusive": ("◇", WARN)}
-ACTIONS = {"install": GOOD, "keep": GOOD, "remove": BAD, "skip": WARN, "review": WARN}
+VERDICTS = {
+    "beneficial": ("↑", GOOD),
+    "harmful": ("↓", BAD),
+    "redundant": ("=", MUTED),
+    "inconclusive": ("◇", WARN),
+}
+ACTIONS = {
+    "install": GOOD,
+    "keep": GOOD,
+    "retire": ACCENT,
+    "remove": BAD,
+    "skip": WARN,
+    "review": WARN,
+}
 READ_NOTE = (
     "Model delivery unknown. Verified reads confirm process output. "
     "They cannot prove what the model received or used."
@@ -500,7 +512,15 @@ class Terminal:
 
     def decision(self, model: str, decision: Decision) -> None:
         self.field(
-            "Model", (model, "bold"), DOT, (decision.action.upper(), ACTIONS[decision.action])
+            "Model",
+            (model, "bold"),
+            DOT,
+            (decision.action.upper(), ACTIONS[decision.action]),
+            *(
+                (DOT, (f"{decision.confidence} · {decision.evidence_basis}", MUTED))
+                if decision.evidence_basis != "none"
+                else ()
+            ),
         )
         self.field("Why", decision.reason)
         self.field(
@@ -511,6 +531,8 @@ class Terminal:
         )
         if decision.target_pairs:
             reads = [f"{decision.verified_reads}/{decision.target_pairs} verified"]
+            if decision.partial_reads:
+                reads.append(f"{decision.partial_reads} partial")
             if decision.unknown_reads:
                 reads.append(f"{decision.unknown_reads} unknown")
             if decision.not_observed_reads:
@@ -784,7 +806,7 @@ class Terminal:
         if report.upgrade and not review_only:
             self.upgrade(report.upgrade)
         for model, decision in report.decisions.items():
-            if review_only:
+            if review_only and decision.evidence_basis == "none":
                 self.field("Model", model, DOT, ("REVIEW", WARN))
                 continue
             self.decision(model, decision)

@@ -231,7 +231,7 @@ def test_two_packages_two_models_distinct_pairs_and_reopened_results(
     ("model", "read", "decision", "reason"),
     [
         ("interference", "verified", "optimize", "regressions"),
-        ("tie", "verified", "insufficient_evidence", "no clear target effect"),
+        ("tie", "verified", "redundant", "internalized"),
         ("improved", "not_observed", "insufficient_evidence", "No read observed"),
         ("improved", "unknown", "insufficient_evidence", "unknown"),
         ("control-only", "verified", "insufficient_evidence", "No read observed"),

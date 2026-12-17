@@ -169,3 +169,21 @@ def test_real_browser_renders_two_viewports_blocks_scripts_and_network() -> None
     assert batch.results["plain"].captures == ()
     assert batch.results["huge"].status == "too_large"
     assert batch.results["huge"].captures == ()
+
+
+@pytest.mark.skipif(not _has_browser(), reason="Requires a local Chromium-family browser")
+def test_loopback_websocket_cdp_transport_renders_real_pngs() -> None:
+    html = (
+        "<!doctype html><html><body style='margin:0;padding:16px;font-family:system-ui'>"
+        "<h1>Loopback CDP</h1><p>Works on Windows and POSIX.</p>"
+        "<img src='https://example.invalid/blocked.png'></body></html>"
+    )
+    browser = visual.find_browser()
+    with visual._BrowserSession(browser, transport="loopback") as session:
+        assert session.renderer and "/" in session.renderer
+        doc = session.render_html(html, ((390, 844), (1440, 900)))
+    assert doc.status == "rendered" and len(doc.captures) == 2
+    assert _png_size(doc.captures[0].png)[0] == 390
+    assert _png_size(doc.captures[1].png)[0] == 1440
+    assert doc.captures[0].metrics.blocked_requests >= 1
+    assert doc.captures[0].metrics.horizontal_overflow_px == 0

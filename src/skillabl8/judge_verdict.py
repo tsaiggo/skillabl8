@@ -1,5 +1,6 @@
 """Validate and reconcile two blind, independently ordered rubric judgments."""
 
+import re
 from typing import Literal, Self
 from unicodedata import category
 
@@ -42,6 +43,17 @@ def _ratings(checks: list[Check], count: int) -> list[str]:
     return [c.verdict for c in checks]
 
 
+def _quote_matches(evidence: str, answer: str) -> bool:
+    """Match verbatim or whitespace-normalized contiguous quotes without ignoring case or accents."""
+    if not evidence:
+        return True
+    if evidence in answer:
+        return True
+    norm_quote = re.sub(r"\s+", " ", evidence.strip())
+    norm_answer = re.sub(r"\s+", " ", answer.strip())
+    return bool(norm_quote) and norm_quote in norm_answer
+
+
 def validate_verdict(raw: dict, criteria: list[str], a: str, b: str) -> Verdict:
     """Require one ordered result per criterion and literal, side-specific quotes."""
     if (
@@ -62,7 +74,7 @@ def validate_verdict(raw: dict, criteria: list[str], a: str, b: str) -> Verdict:
     if a == b and any({x, y} == {"pass", "fail"} for x, y in zip(left, right, strict=True)):
         raise ValueError(_INVALID)
     for checks, answer in ((verdict.A, a), (verdict.B, b)):
-        if any(check.evidence not in answer for check in checks):
+        if any(not _quote_matches(check.evidence, answer) for check in checks):
             raise ValueError(_INVALID)
     return verdict
 

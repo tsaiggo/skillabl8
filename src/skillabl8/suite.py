@@ -36,7 +36,17 @@ type GeneratorID = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-
 
 def _model_key(model: str) -> str:
     # Most providers prefix an ID or return a dated snapshot of the requested alias.
-    name = model.strip().casefold().rsplit("/", 1)[-1].removeprefix("openai:")
+    name = model.strip().casefold().rsplit("/", 1)[-1]
+    for prefix in (
+        "openai:",
+        "anthropic:",
+        "claude:",
+        "gemini:",
+        "google:",
+        "compat:",
+        "openai-compat:",
+    ):
+        name = name.removeprefix(prefix)
     name = re.sub(r"[-_ ]\d{4}[-_]?\d{2}[-_]?\d{2}$", "", name)
     return re.sub(r"[\s_-]", "", name)
 

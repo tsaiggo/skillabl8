@@ -4,7 +4,7 @@ import base64
 import json
 from http.client import HTTPSConnection
 
-from . import visual
+from . import providers, visual
 from .judge_verdict import has_visible_text
 from .scenario_provider import RefusalError as RefusalError
 from .scenario_provider import _request_json
@@ -227,27 +227,84 @@ def encode_visual_payload(payload: dict) -> list[dict]:
     return messages
 
 
-def evaluate(model: str, payload: dict, *, timeout: int = 90) -> tuple[str, dict]:
+def _visual_parts(payload: dict) -> list[providers.ContentPart]:
+    """Build provider-neutral multimodal content parts after strict preflight validation."""
+    messages = encode_visual_payload(payload)
+    parts: list[providers.ContentPart] = []
+    for item in messages[0]["content"]:
+        if item["type"] == "input_text":
+            parts.append(providers.TextPart(item["text"]))
+        else:
+            _, _, b64 = item["image_url"].partition(",")
+            parts.append(providers.ImagePart(base64.b64decode(b64), "image/png"))
+    return parts
+
+
+def evaluate(
+    model: str,
+    payload: dict,
+    *,
+    timeout: int = 90,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+) -> tuple[str, dict]:
     """Return the resolved model and raw JSON object for local verdict validation."""
-    return _request_json(
+    encoded = encode_payload(payload)
+    vendor, _ = providers.resolve_provider(model, provider=provider, base_url=base_url)
+    if vendor == "openai" and base_url is None and retries == 0:
+        return _request_json(
+            model,
+            encoded,
+            timeout=timeout,
+            connection_type=HTTPSConnection,
+            response_format=_FORMAT,
+            purpose="blind grading",
+            instructions=_INSTRUCTIONS,
+        )
+    return providers.request_json(
         model,
-        encode_payload(payload),
+        [providers.TextPart(encoded)],
         timeout=timeout,
-        connection_type=HTTPSConnection,
         response_format=_FORMAT,
         purpose="blind grading",
         instructions=_INSTRUCTIONS,
+        provider=provider,
+        base_url=base_url,
+        retries=retries,
     )
 
 
-def evaluate_visual(model: str, payload: dict, *, timeout: int = 90) -> tuple[str, dict]:
+def evaluate_visual(
+    model: str,
+    payload: dict,
+    *,
+    timeout: int = 90,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+) -> tuple[str, dict]:
     """Return the resolved model and raw JSON object for multimodal visual grading."""
-    return _request_json(
+    encoded = encode_visual_payload(payload)
+    vendor, _ = providers.resolve_provider(model, provider=provider, base_url=base_url)
+    if vendor == "openai" and base_url is None and retries == 0:
+        return _request_json(
+            model,
+            encoded,
+            timeout=timeout,
+            connection_type=HTTPSConnection,
+            response_format=_FORMAT,
+            purpose="blind visual grading",
+            instructions=_VISUAL_INSTRUCTIONS,
+        )
+    return providers.request_json(
         model,
-        encode_visual_payload(payload),
+        _visual_parts(payload),
         timeout=timeout,
-        connection_type=HTTPSConnection,
         response_format=_FORMAT,
         purpose="blind visual grading",
         instructions=_VISUAL_INSTRUCTIONS,
+        provider=provider,
+        base_url=base_url,
+        retries=retries,
     )

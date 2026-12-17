@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import Field, SerializerFunctionWrapHandler, TypeAdapter, model_serializer
 
-from . import judge_provider, visual
+from . import judge_provider, providers, visual
 from .author_review import BlindPair, Key, blind_form, open_private, render_visual_pairs
 from .engine import Experiment, Trial
 from .evaluators import parse_json
@@ -292,8 +292,19 @@ class Judge:
         rendered: dict[str, tuple[visual.RenderedDocument, visual.RenderedDocument]],
         renderer: str | None,
         progress: Callable[[int, int], None] | None,
+        *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        retries: int = 0,
     ) -> Failure | None:
         """Stop on the first invalid call. Only verified rounds can be reused."""
+        extra: dict[str, object] = {}
+        if provider is not None:
+            extra["provider"] = provider
+        if base_url is not None:
+            extra["base_url"] = base_url
+        if retries:
+            extra["retries"] = retries
         for i in range(record.reused_calls, self.total):
             pair = self.pairs[i // 2]
             reverse = bool(i % 2)
@@ -310,7 +321,7 @@ class Judge:
                 payload = _payload(pair, reverse)
                 evaluate_fn = judge_provider.evaluate
             try:
-                resolved, raw = evaluate_fn(record.model, payload, timeout=timeout)
+                resolved, raw = evaluate_fn(record.model, payload, timeout=timeout, **extra)  # type: ignore[arg-type]
             except KeyboardInterrupt:
                 return "interrupted"
             except judge_provider.RefusalError:
@@ -359,6 +370,9 @@ class Judge:
         max_calls: int,
         timeout: int,
         progress: Callable[[int, int], None] | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        retries: int = 0,
     ) -> JudgeSummary:
         try:
             _MODEL.validate_python(model, strict=True)
@@ -412,9 +426,9 @@ class Judge:
             raise ValueError(
                 f"Judging requires {needed} requests. Increase --max-calls explicitly."
             )
-        key = os.environ.get("CODEX_API_KEY", "").strip()
-        if not key or not key.isascii() or not key.isprintable():
-            raise ValueError("Set CODEX_API_KEY for blind grading.")
+        providers.check_credentials(
+            model, provider=provider, base_url=base_url, purpose="blind grading"
+        )
         rendered: dict[str, tuple[visual.RenderedDocument, visual.RenderedDocument]] = {}
         renderer: str | None = record.renderer
         remaining_visual = [pair for pair in remaining if pair.modality == "visual"]
@@ -427,6 +441,16 @@ class Judge:
                         raise ValueError("Visual render status changed since the partial file.")
                 judge_provider.encode_visual_payload(_visual_payload(pair, left, right, False))
         checkpoint = _Checkpoint(output, self.plan)
-        record.error = self._collect(record, timeout, checkpoint, rendered, renderer, progress)
+        record.error = self._collect(
+            record,
+            timeout,
+            checkpoint,
+            rendered,
+            renderer,
+            progress,
+            provider=provider,
+            base_url=base_url,
+            retries=retries,
+        )
         checkpoint.save(record)
         return self._summary(record, "partial" if record.error else "complete")

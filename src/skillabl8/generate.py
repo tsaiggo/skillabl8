@@ -27,15 +27,65 @@ class Generated:
 # Keep both the number of trials and the amount of copied example text bounded.
 _MAX_TARGETS = 12
 MAX_MANIFEST_BYTES = 256 * 1024
-_DEPENDENCY = re.compile(
-    r"\b(?:mcp|playwright|puppeteer|selenium|webfetch|browser|ffmpeg|imagegen|oauth)\b"
-    r"|mcp__|\bapi[ _-]?key\b|\bexternal (?:api|service)|\bscripts/[\w./-]+"
-    r"|\b[\w]+-cli\b|\b(?:requires?|needs?)\s+(?:authentication|credentials|login)\b"
-    r"|\b(?:requires?|uses?|run|call|invoke)\b[^\n.]{0,36}\b(?:cli|api|sdk|server|plugin)\b"
-    r"|\b(?:fetch|download|scrape|visit|call)\b[^\n.]{0,40}(?:https?://|websites?|urls?)"
-    r"|浏览器|外部服务|调用接口|命令行工具|依赖插件|联网查询|调用\s*api",
-    re.I,
+_DEPENDENCY_CATEGORIES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("mcp_tool", re.compile(r"\bmcp\b|mcp__|依赖插件", re.I)),
+    (
+        "credentials",
+        re.compile(
+            r"\bapi[ _-]?key\b|\boauth\b|\b(?:requires?|needs?)\s+(?:authentication|credentials|login)\b",
+            re.I,
+        ),
+    ),
+    (
+        "browser_automation",
+        re.compile(
+            r"\b(?:playwright|puppeteer|selenium|webfetch)\b"
+            r"|\b(?:open|launch|control|automate|navigate|drive|use)\b[^\n.]{0,24}\bbrowser\b"
+            r"|\bbrowser (?:tool|automation|extension|plugin|driver)\b"
+            r"|(?:通过|启动|操作|控制|打开)浏览器",
+            re.I,
+        ),
+    ),
+    (
+        "external_service",
+        re.compile(
+            r"\bexternal (?:api|service)\b"
+            r"|\b(?:fetch|download|scrape|visit|call)\b[^\n.]{0,40}(?:https?://|websites?|urls?)"
+            r"|外部(?:服务|系统)|调用接口|联网查询|调用\s*api",
+            re.I,
+        ),
+    ),
+    (
+        "local_scripts",
+        re.compile(r"\bscripts/[\w./-]+|\b(?:ffmpeg|imagegen)\b", re.I),
+    ),
+    (
+        "external_cli",
+        re.compile(
+            r"\b[\w]+-cli\b"
+            r"|\b(?:requires?|uses?|run|call|invoke)\b[^\n.]{0,36}\b(?:cli|api|sdk|server|plugin)\b"
+            r"|命令行工具",
+            re.I,
+        ),
+    ),
 )
+_NEGATED_DEP = re.compile(r"\s*(?:no\b|does not require\b|without\b|avoid\b|无需|不需要)", re.I)
+
+
+def detect_dependencies(skill: Skill) -> list[str]:
+    """Return structured risk/dependency tags inferred from SKILL.md without leaking prose."""
+    try:
+        metadata, body = _manifest(skill)
+    except ValueError:
+        return []
+    clauses = re.split(r"[.\n。!！,，;；]", metadata + body)
+    found: list[str] = []
+    for tag, pattern in _DEPENDENCY_CATEGORIES:
+        if any(pattern.search(c) and not _NEGATED_DEP.match(c) for c in clauses):
+            found.append(tag)
+    return found
+
+
 _CSV_TO_JSON = re.compile(
     r"^(?:(?:converts?|transforms?|parses?|turns?)\s+|把|将|转换)?\s*"
     r"csv\s*(?:files?|tables?|data|表格|文件|数据)?\s*"
@@ -331,22 +381,25 @@ def _manifest(skill: Skill) -> tuple[str, str]:
     return re.sub(r"(?m)^name:.*$", "", front[1]), text[front.end() :]
 
 
-def generate(skill: Skill, *, independent: bool = False, profile: str | None = None) -> Generated:
+def generate(
+    skill: Skill,
+    *,
+    independent: bool = False,
+    profile: str | None = None,
+    allow_external: bool = False,
+) -> Generated:
     """Read only SKILL.md. All diagnostic messages are safe to include in shared reports."""
     try:
         metadata, body = _manifest(skill)
     except ValueError as exc:
         return Generated(None, "unsupported", str(exc))
-    clauses = re.split(r"[.\n。!！,，;；]", metadata + body)
-    if any(
-        _DEPENDENCY.search(clause)
-        and not re.match(r"\s*(?:no\b|does not require\b|无需|不需要)", clause, re.I)
-        for clause in clauses
-    ):
+    deps = detect_dependencies(skill)
+    if deps and not allow_external:
         return Generated(
             None,
             "unsupported",
-            "Possible tool, service or credential dependency. Verify it in a dedicated environment.",
+            f"Possible external or tool dependency ({', '.join(deps)}). "
+            "Verify it in a dedicated environment or opt in with --allow-external.",
         )
     zh = bool(re.search(r"[\u4e00-\u9fff]", skill.description))
     examples, mappings = _documented(skill.description, body)

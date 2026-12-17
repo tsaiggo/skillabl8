@@ -215,13 +215,13 @@ def compose(selection: list[str]) -> Suite:
     return Suite(version=1, tasks=tasks, benchmark=manifest)
 
 
-def validate_benchmark(skill: Skill, suite: Suite) -> None:
+def validate_benchmark(skill: Skill, suite: Suite, *, allow_external: bool = False) -> None:
     """Validate imported packs before execution. Historical reports need no current factory."""
     if not (manifest := suite.benchmark):
         return
     if issue := implicit_issue(skill):
         raise ValueError(issue)
-    draft = generate(skill)
+    draft = generate(skill, allow_external=allow_external)
     if draft.source == "unsupported":
         raise ValueError(draft.reason)
     canonical = compose(resolve(manifest.packs, classify(skill)))

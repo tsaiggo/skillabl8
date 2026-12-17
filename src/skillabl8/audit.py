@@ -26,7 +26,7 @@ from .decisions import Decision, Upgrade
 from .engine import Experiment, Purpose, execute, preflight
 from .evaluators import parse_json
 from .evidence import TaskEvidence, classify_tasks
-from .generate import Generated, generate
+from .generate import Generated, detect_dependencies, generate
 from .isolation import check_suite_location
 from .policy import implicit_issue
 from .skills import Skill, resolve_skill, scan
@@ -68,6 +68,7 @@ class Finding(StrictModel):
     targets: int
     controls: int
     evaluators: list[str]
+    dependencies: list[str] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
     suggested_benchmarks: list[str] = Field(default_factory=list)
     benchmark: BenchmarkInfo | None = None
@@ -128,9 +129,15 @@ def _candidate(
     author_evals: bool = False,
     batch: bool = False,
     benchmarks: list[str] | None = None,
+    allow_external: bool = False,
 ) -> Candidate:
     issue = implicit_issue(skill)
-    generated = Generated(None, "unsupported", issue) if issue else generate(skill)
+    deps = detect_dependencies(skill)
+    generated = (
+        Generated(None, "unsupported", issue)
+        if issue
+        else generate(skill, allow_external=allow_external)
+    )
     tags = classify(skill)
     if skip and unmatched_benchmark:
         # Restore the public diagnostic, never create trials for a saved empty entry.
@@ -141,7 +148,7 @@ def _candidate(
         generated = plan_benchmarks(benchmarks, tags, generated)
         suite = generated.suite
     elif suite and suite.benchmark:
-        validate_benchmark(skill, suite)
+        validate_benchmark(skill, suite, allow_external=allow_external)
     draft = AuthorDraft([], {}, 0) if suite and suite.author else inspect_author(skill)
     if author_evals and not issue and (not benchmarks or suite is not None):
         if draft.tasks or not batch:
@@ -224,6 +231,7 @@ def _candidate(
             author_evals=frozen_info(suite) if suite and suite.author else draft.info,
             status=status,
             reason=reason,
+            dependencies=deps,
             capabilities=tags,
             suggested_benchmarks=suggest(tags),
             benchmark=benchmark_info(suite) if suite else None,
@@ -245,9 +253,15 @@ def prepare_try(
     suite_path: Path | None = None,
     author_evals: bool = False,
     benchmarks: list[str] | None = None,
+    allow_external: bool = False,
 ) -> Candidate:
     candidate = _candidate(
-        skill, suite, suite_path=suite_path, author_evals=author_evals, benchmarks=benchmarks
+        skill,
+        suite,
+        suite_path=suite_path,
+        author_evals=author_evals,
+        benchmarks=benchmarks,
+        allow_external=allow_external,
     )
     if ref is not None:
         # The downloaded directory exists only while this command is running.
@@ -263,6 +277,7 @@ def prepare(
     *,
     author_evals: bool = False,
     benchmarks: list[str] | None = None,
+    allow_external: bool = False,
 ) -> tuple[list[Candidate], list[str]]:
     if benchmarks and (plan or suite_path):
         raise ValueError("Use --benchmark separately from --suite or --plan.")
@@ -278,13 +293,18 @@ def prepare(
                 load_suite(suite_path.expanduser()),
                 suite_path=suite_path,
                 author_evals=author_evals,
+                allow_external=allow_external,
             )
         ], []
     if plan is None:
         skills, warnings = scan(roots)
         return [
             _candidate(
-                skill, author_evals=author_evals, batch=len(skills) > 1, benchmarks=benchmarks
+                skill,
+                author_evals=author_evals,
+                batch=len(skills) > 1,
+                benchmarks=benchmarks,
+                allow_external=allow_external,
             )
             for skill in skills
         ], warnings
@@ -312,6 +332,7 @@ def prepare(
                 entry.suite,
                 skip=entry.suite is None,
                 unmatched_benchmark=entry.unmatched_benchmark,
+                allow_external=allow_external,
             )
         )
     return selected, []
@@ -396,6 +417,8 @@ async def run_audit(
     *,
     jobs: int,
     trial_timeout: int,
+    retries: int = 0,
+    max_tokens: int | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> None:
     _outside_skills(store.root, candidates)
@@ -428,7 +451,7 @@ async def run_audit(
             progress(f"{item.name} · {experiment.count} trials · {experiment.id}")
         with store.record(experiment) as save:
             try:
-                await execute(agent, experiment, save)
+                await execute(agent, experiment, save, retries=retries, max_tokens=max_tokens)
             except ExceptionGroup as exc:
                 raise RuntimeError(f"Run interrupted. Inspect run {experiment.id}") from exc
         result = store.report(experiment.id)

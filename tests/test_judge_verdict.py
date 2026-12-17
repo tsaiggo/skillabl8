@@ -67,7 +67,7 @@ def test_missing_information_can_have_an_empty_quote_but_requires_a_reason(ratin
         ("evidence", "State the cause"),
         ("evidence", "CAFE"),
         ("evidence", "cafe\u0301"),
-        ("evidence", "closed. Try"),
+        ("evidence", "closed. later."),
         ("PRIVATE-extra-field", "ignored"),
     ],
 )

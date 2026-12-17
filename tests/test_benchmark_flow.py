@@ -139,7 +139,8 @@ def test_both_blind_overlays_are_descriptive(tmp_path, agent, monkeypatch, autho
     ):
         report = run("report", rid, mode, path)
         assert "private-" not in str(report)
-        assert report["assessments"]["m"]["targets"]["tasks"] == 0
+        assert report["assessments"]["m"]["targets"]["tasks"] == 6
+        assert report["assessments"]["m"]["evidence_basis"] in ("human_review", "llm_judge")
         assert report["decisions"]["m"]["action"] == "review"
         pack = report["benchmark_results"]["m"]["writing"]
         assert pack["targets"][field] == 6

@@ -175,7 +175,7 @@ class Codex:
         ]
         cwd = base / "work"
         manifest = cwd / _MANIFEST
-        trace = ManifestTrace(manifest) if manifest.is_file() else None
+        trace = ManifestTrace(manifest, cwd=cwd) if manifest.is_file() else None
         async with _process(args, cwd, env) as proc:
             assert proc.stdin and proc.stdout
             proc.stdin.write(task.prompt.encode())

@@ -318,7 +318,7 @@ def test_no_skip_or_remove_when_generator_was_tested(local, tmp_path, provider, 
         ][0]["decisions"]
         assert decisions["alias"]["action"] == "review"
         assert decisions["other"]["action"] == (
-            "skip" if purpose == "try" else "review" if mode == "tie" else "remove"
+            "skip" if purpose == "try" else "retire" if mode == "tie" else "remove"
         )
 
 

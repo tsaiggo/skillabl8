@@ -25,12 +25,15 @@ _PUBLIC_FIELDS = {
 }
 _PUBLIC_DECISION = {
     "action",
+    "confidence",
+    "evidence_basis",
     "reason",
     "effect",
     "target_delta",
     "tokens_delta",
     "latency_delta_ms",
     "verified_reads",
+    "partial_reads",
     "unknown_reads",
     "not_observed_reads",
     "model_delivery",

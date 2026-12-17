@@ -378,7 +378,7 @@ function drawGuidance() {
     note.hidden = false;
   }
   if (report.agent === "demo" || !report.decisions) return;
-  const actionColor = {install:"up", keep:"up", review:"missing", skip:"missing", remove:"down"};
+  const actionColor = {install:"up", keep:"up", retire:"flat", review:"missing", skip:"missing", remove:"down"};
   const points = delta => signed(delta == null ? null : delta * 100, " pp");
   function add(name, decision, metrics) {
     const section = element("div", null, "decision");
