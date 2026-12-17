@@ -37,10 +37,17 @@ from .benchmarks import benchmark_info, catalog, describe, suggest, validate_ben
 from .candidates import candidate_skill
 from .capabilities import classify
 from .codex import Codex
+from .compare import (
+    compare_runs,
+    execute_compare,
+    preflight_compare,
+    prepare_compare_plans,
+    resolve_compare_suite,
+)
 from .demo import EXAMPLE, Demo, comparison
 from .engine import Experiment, Trial, TrialKey, execute, preflight
 from .evidence import classify_tasks
-from .export import export_html
+from .export import export_compare_html, export_html
 from .isolation import check_suite_location
 from .skills import default_roots, resolve_skill, scan
 from .store import Report, Store
@@ -483,7 +490,7 @@ def _finish_audit(
 
 
 @app.command(
-    "generate", cls=Command, short_help="Build a frozen suite with locally checked answers."
+    "generate", cls=Command, short_help="Build a frozen suite (local or two-stage blind universal)."
 )
 def generate_command(
     source: Annotated[
@@ -507,7 +514,46 @@ def generate_command(
         typer.Option(
             "--profile",
             metavar="ID",
-            help="Select one matching ability (csv, property, test_design, review or refactor).",
+            help="Select one ability (csv, property, test_design, review, refactor, or universal).",
+        ),
+    ] = None,
+    universal: Annotated[
+        bool,
+        typer.Option(
+            "--universal",
+            help="Two-stage blind synthesis for any skill (Stage 1 strips solution, Stage 2 synthesizes blind tasks).",
+        ),
+    ] = False,
+    modality: Annotated[
+        str,
+        typer.Option(
+            "--modality",
+            metavar="MODE",
+            help="Modality for --universal synthesis: auto, text or visual.",
+        ),
+    ] = "auto",
+    brief: Annotated[
+        Path | None,
+        typer.Option(
+            "--brief",
+            metavar="FILE",
+            help="Use a reviewed Stage 1 CapabilityBrief JSON file for --universal synthesis.",
+        ),
+    ] = None,
+    save_brief: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-brief",
+            metavar="FILE",
+            help="Save the sanitized Stage 1 CapabilityBrief JSON outside the skill.",
+        ),
+    ] = None,
+    extract_model: Annotated[
+        str | None,
+        typer.Option(
+            "--extract-model",
+            metavar="MODEL",
+            help="Optional Stage 1 LLM abstractor (defaults to offline local stripping).",
         ),
     ] = None,
     cases: Annotated[
@@ -520,38 +566,80 @@ def generate_command(
         ),
     ] = None,
     generator: Annotated[
-        str | None, typer.Option(metavar="MODEL", help="Plan model-assisted scenarios.")
+        str | None,
+        typer.Option(metavar="MODEL", help="Plan model-assisted or universal synthesis."),
     ] = None,
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    retries: RetriesOption = 0,
+    allow_external: AllowExternalOption = False,
     run: Annotated[
-        bool, typer.Option("--run", help="Allow one paid scenario request using CODEX_API_KEY.")
+        bool, typer.Option("--run", help="Allow paid model synthesis request(s).")
     ] = False,
     timeout: Annotated[
         int, typer.Option(min=1, max=600, help="Generator request timeout in seconds.")
     ] = 90,
     as_json: JsonFlag = False,
 ) -> None:
-    """Preview offline or freeze with -o. Model assistance requires --generator, --run and -o."""
+    """Preview offline or freeze with -o. Universal mode synthesizes blind suites for any skill."""
     from .generation import generate_suite
+    from .synthesize import synthesize_universal
 
     with _errors():
+        use_universal = universal or profile == "universal"
+        if not use_universal and (
+            modality != "auto"
+            or brief is not None
+            or save_brief is not None
+            or extract_model is not None
+        ):
+            raise ValueError(
+                "--modality, --brief, --save-brief, and --extract-model require --universal."
+            )
+        if modality not in ("auto", "text", "visual"):
+            raise ValueError("Invalid --modality. Choose auto, text or visual.")
         selection = (
             candidate_skill(source)
             if source.startswith("github:")
             else nullcontext(resolve_skill(source, default_roots()))
         )
         with selection as skill:
-            summary = generate_suite(
-                skill,
-                profile=profile,
-                output=output,
-                cases=cases,
-                seed=secrets.randbelow(2**31) if seed is None else seed,
-                generator=generator,
-                run=run,
-                timeout=timeout,
-            )
+            actual_seed = secrets.randbelow(2**31) if seed is None else seed
+            if use_universal:
+                summary = synthesize_universal(
+                    skill,
+                    output=output,
+                    cases=cases,
+                    seed=actual_seed,
+                    generator=generator,
+                    run=run,
+                    timeout=timeout,
+                    modality=modality,  # type: ignore[arg-type]
+                    brief_path=brief,
+                    save_brief_path=save_brief,
+                    extract_model=extract_model,
+                    provider=provider,
+                    base_url=base_url,
+                    retries=retries,
+                    allow_external=allow_external,
+                )
+            else:
+                summary = generate_suite(
+                    skill,
+                    profile=profile,
+                    output=output,
+                    cases=cases,
+                    seed=actual_seed,
+                    generator=generator,
+                    run=run,
+                    timeout=timeout,
+                    provider=provider,
+                    base_url=base_url,
+                    retries=retries,
+                    allow_external=allow_external,
+                )
         if as_json:
-            typer.echo(json.dumps(summary))
+            typer.echo(json.dumps(summary, ensure_ascii=False))
         else:
             Terminal().generation(summary)
 
@@ -878,6 +966,235 @@ def evaluate(
         )
 
 
+@app.command(
+    "compare", cls=Command, short_help="Compare skill versions (v1 -> v2) live or offline."
+)
+def compare_command(
+    v1: Annotated[
+        str | None,
+        typer.Argument(metavar="V1", help="Baseline skill version (dir, SKILL.md or github:...)."),
+    ] = None,
+    v2: Annotated[
+        str | None,
+        typer.Argument(metavar="V2", help="Updated skill version (dir, SKILL.md or github:...)."),
+    ] = None,
+    from_run: Annotated[
+        str | None,
+        typer.Option("--from-run", metavar="RUN_ID", help="Saved v1 run ID for offline diffing."),
+    ] = None,
+    to_run: Annotated[
+        str | None,
+        typer.Option("--to-run", metavar="RUN_ID", help="Saved v2 run ID for offline diffing."),
+    ] = None,
+    review_v1: Annotated[
+        Path | None,
+        typer.Option(
+            "--review-v1", metavar="FILE", help="Completed blind review sheet for v1 run."
+        ),
+    ] = None,
+    review_v2: Annotated[
+        Path | None,
+        typer.Option(
+            "--review-v2", metavar="FILE", help="Completed blind review sheet for v2 run."
+        ),
+    ] = None,
+    judge_v1: Annotated[
+        Path | None,
+        typer.Option("--judge-v1", metavar="FILE", help="Completed LLM judge file for v1 run."),
+    ] = None,
+    judge_v2: Annotated[
+        Path | None,
+        typer.Option("--judge-v2", metavar="FILE", help="Completed LLM judge file for v2 run."),
+    ] = None,
+    suite: Annotated[
+        Path | None,
+        typer.Option(
+            "--suite", "-s", metavar="FILE", help="Shared task suite for live comparison."
+        ),
+    ] = None,
+    benchmark: BenchmarkOption = None,
+    model: Models = None,
+    run: Run = False,
+    dry_run: DryRun = False,
+    details: Details = False,
+    runs: Runs = 1,
+    max_trials: MaxTrials = 150,
+    max_tokens: MaxTokensOption = None,
+    retries: RetriesOption = 0,
+    agent: AgentOption = "codex",
+    provider: ProviderOption = None,
+    base_url: BaseUrlOption = None,
+    allow_external: AllowExternalOption = False,
+    jobs: Jobs = 1,
+    timeout: Timeout = 180,
+    html: HtmlPath = None,
+    data_dir: DataDir = DEFAULT_DIR,
+    as_json: JsonFlag = False,
+) -> None:
+    """Compare v1 -> v2 on the same suite (live 3-arm shared baseline, or offline --from-run/--to-run)."""
+    with _errors():
+        offline = from_run is not None or to_run is not None
+        if offline:
+            if not from_run or not to_run:
+                raise ValueError("Offline comparison requires both --from-run and --to-run.")
+            if v1 is not None or v2 is not None or run or dry_run or suite or benchmark:
+                raise ValueError(
+                    "Use --from-run/--to-run separately from live V1 V2 skill arguments."
+                )
+            result = compare_runs(
+                Store(data_dir),
+                from_run,
+                to_run,
+                models=model or None,
+                review_v1=review_v1,
+                review_v2=review_v2,
+                judge_v1=judge_v1,
+                judge_v2=judge_v2,
+            )
+            exported = export_compare_html(result, html) if html is not None else None
+            if as_json:
+                typer.echo(result.model_dump_json())
+            else:
+                view = Terminal()
+                view.skill_comparison(result, details=details)
+                if exported:
+                    view.field("HTML", (view.path(exported), ACCENT), literal=True)
+            if result.status != "complete":
+                raise typer.Exit(1)
+            return
+
+        if v1 is None or v2 is None:
+            raise ValueError(
+                "Provide V1 and V2 skill paths, or use --from-run RUN_V1 --to-run RUN_V2 offline."
+            )
+        if any(x is not None for x in (review_v1, review_v2, judge_v1, judge_v2)):
+            raise ValueError(
+                "--review-v1/v2 and --judge-v1/v2 apply only with --from-run/--to-run."
+            )
+        models = model or []
+        _validate_mode(models, run, dry_run, None)
+        loaded_suite = load_suite(suite.expanduser()) if suite else None
+        sel1 = (
+            candidate_skill(v1)
+            if v1.startswith("github:")
+            else nullcontext(resolve_skill(v1, default_roots()))
+        )
+        sel2 = (
+            candidate_skill(v2)
+            if v2.startswith("github:")
+            else nullcontext(resolve_skill(v2, default_roots()))
+        )
+        with sel1 as skill_v1, sel2 as skill_v2:
+            resolved_suite, warnings = resolve_compare_suite(
+                skill_v1,
+                skill_v2,
+                suite=loaded_suite,
+                suite_path=suite,
+                benchmarks=benchmark,
+                allow_external=allow_external,
+            )
+            per_model = len(resolved_suite.tasks) * runs * 3
+            planned_trials = per_model * len(models) if models else None
+            if not run and not dry_run:
+                info = {
+                    "mode": "plan",
+                    "v1_skill": skill_v1.name,
+                    "v2_skill": skill_v2.name,
+                    "v1_sha256": skill_v1.sha256,
+                    "v2_sha256": skill_v2.sha256,
+                    "suite_sha256": resolved_suite.sha256,
+                    "tasks": len(resolved_suite.tasks),
+                    "models": models,
+                    "runs": runs,
+                    "trials_per_model": per_model,
+                    "planned_trials": planned_trials,
+                    "warnings": warnings,
+                    "dry_run": False,
+                }
+                if as_json:
+                    typer.echo(json.dumps(info))
+                else:
+                    Terminal().compare_plan(info)
+                return
+
+            runner = _build_agent(agent, provider=provider, base_url=base_url, retries=retries)
+            if dry_run:
+                asyncio.run(preflight_compare(runner, skill_v1, skill_v2, resolved_suite))
+                info = {
+                    "mode": "dry_run",
+                    "agent": runner.name,
+                    "agent_version": runner.version,
+                    "v1_skill": skill_v1.name,
+                    "v2_skill": skill_v2.name,
+                    "v1_sha256": skill_v1.sha256,
+                    "v2_sha256": skill_v2.sha256,
+                    "suite_sha256": resolved_suite.sha256,
+                    "tasks": len(resolved_suite.tasks),
+                    "models": models,
+                    "runs": runs,
+                    "trials_per_model": per_model,
+                    "planned_trials": planned_trials,
+                    "warnings": warnings,
+                    "dry_run": True,
+                }
+                if as_json:
+                    typer.echo(json.dumps(info))
+                else:
+                    Terminal().compare_plan(info)
+                return
+
+            assert planned_trials is not None
+            if planned_trials > max_trials:
+                raise ValueError(
+                    f"Planned {planned_trials} trials exceed --max-trials {max_trials}. "
+                    "Reduce scope or explicitly raise --max-trials."
+                )
+            _check_run_credentials(
+                agent,
+                models,
+                provider=provider,
+                base_url=base_url,
+                hint="live comparison trials, or omit --run to plan locally",
+            )
+            p1, p2, _ = prepare_compare_plans(
+                skill_v1,
+                skill_v2,
+                suite=resolved_suite,
+                suite_path=suite,
+                models=models,
+                agent_name=runner.name,
+                agent_version=runner.version,
+                runs=runs,
+                timeout=timeout,
+                jobs=jobs,
+                allow_external=allow_external,
+            )
+            store = Store(data_dir)
+            asyncio.run(preflight_compare(runner, skill_v1, skill_v2, resolved_suite))
+            asyncio.run(
+                execute_compare(
+                    runner,
+                    p1,
+                    p2,
+                    store,
+                    retries=retries,
+                    max_tokens=max_tokens,
+                    progress=None if as_json else Terminal(stderr=True).line,
+                )
+            )
+            result = compare_runs(store, p1.id, p2.id)
+            exported = export_compare_html(result, html) if html is not None else None
+            if as_json:
+                typer.echo(result.model_dump_json())
+            else:
+                view = Terminal()
+                view.skill_comparison(result, details=details)
+                if exported:
+                    view.field("HTML", (view.path(exported), ACCENT), literal=True)
+            if result.status != "complete":
+                raise typer.Exit(1)
+
+
 @app.command(cls=Command, short_help="Try a sample offline. No API key needed.")
 def demo(
     data_dir: DataDir = DEFAULT_DIR,
@@ -1028,7 +1345,14 @@ def report(
                 "Private", str(review_out), " · Fill A/B passed fields, then use --review-in FILE."
             )
             gallery = visual_review_path(review_out)
-            if result.benchmark and result.benchmark.visual and gallery.is_file():
+            has_visual = bool(
+                (result.benchmark and result.benchmark.visual)
+                or (
+                    result.generation
+                    and any(r.modality == "visual" for r in result.generation.rubrics.values())
+                )
+            )
+            if has_visual and gallery.is_file():
                 view.field("Visual", str(gallery), literal=True)
 
 

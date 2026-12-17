@@ -20,6 +20,7 @@ from .author import AuthorInfo, AuthorResult, frozen_info
 from .benchmarks import BENCHMARKS, BenchmarkInfo, benchmark_info, suggest
 from .capabilities import classify
 from .charts import BAD, GOOD, MUTED, WARN, axis, cost_change, distribution, diverging, extent, pp
+from .compare import CompareReport
 from .decisions import Decision, Metrics, Upgrade
 from .engine import Experiment, Trial
 from .judge import JudgeSummary
@@ -43,6 +44,9 @@ ACTIONS = {
     "remove": BAD,
     "skip": WARN,
     "review": WARN,
+    "ship_v2": GOOD,
+    "keep_v1": BAD,
+    "retire_both": ACCENT,
 }
 READ_NOTE = (
     "Model delivery unknown. Verified reads confirm process output. "
@@ -234,7 +238,7 @@ class Terminal:
             "Cases",
             _count(stats["targets"], "target"),
             DOT,
-            "2 controls",
+            _count(stats["controls"], "control"),
             DOT,
             f"{stats['families']} scenario families",
         )
@@ -242,10 +246,28 @@ class Terminal:
         if stats.get("resolved_model"):
             self.field("Returned", stats["resolved_model"])
         self.field("Answers", stats["oracle"])
+        if stats.get("modality"):
+            self.field(
+                "Modality",
+                stats["modality"],
+                DOT,
+                stats.get("extraction_mode", "local_stripped"),
+            )
+        if stats.get("blinded_from"):
+            self.field("Blinded", ", ".join(stats["blinded_from"]))
+        if brief := stats.get("brief"):
+            self.field("Domain", brief["domain"])
+        if stats.get("saved_brief"):
+            self.field("Brief", self.path(Path(stats["saved_brief"])), literal=True)
         if stats["mode"] == "plan":
-            self.line(("No model called. ", WARN), "Add --run and -o FILE for one paid request.")
+            self.line(
+                ("No model called. ", WARN),
+                "Add --generator MODEL --run -o FILE for a paid synthesis request."
+                if stats["profile"] == "universal"
+                else "Add --run and -o FILE for one paid request.",
+            )
             return
-        if stats["checked_inputs"]:
+        if stats.get("checked_inputs"):
             self.field(
                 "Checked",
                 f"{stats['checked_inputs']} inputs",
@@ -1056,3 +1078,118 @@ class Terminal:
 
         with progress:
             yield update
+
+    def compare_plan(self, info: dict) -> None:
+        mode = "DRY RUN" if info.get("dry_run") else "PLAN"
+        self.header("Compare v1 → v2", Text(mode, style=ACCENT))
+        self.field("v1", (info["v1_skill"], "bold"), DOT, info["v1_sha256"][:12])
+        self.field("v2", (info["v2_skill"], "bold"), DOT, info["v2_sha256"][:12])
+        self.field("Suite", info["suite_sha256"][:12], DOT, _count(info["tasks"], "task"))
+        if info.get("models"):
+            self.field("Models", ", ".join(info["models"]))
+            self.field(
+                "Trials",
+                f"{info['planned_trials']} executions",
+                DOT,
+                "3-arm shared baseline (25% cheaper than 4-arm)",
+            )
+        else:
+            self.field(
+                "Per model", f"{info['trials_per_model']} executions (3 arms × tasks × runs)"
+            )
+        for warning in info.get("warnings", []):
+            self.line(("!  ", WARN), warning)
+        if info.get("dry_run"):
+            self.line(("✓ Preflight passed. ", GOOD), "Baseline, v1, and v2 isolation verified.")
+        else:
+            self.line(
+                ("No model called. ", WARN), "Add -m MODEL and --run (or --dry-run) to execute."
+            )
+
+    def skill_comparison(self, report: CompareReport, *, details: bool = False) -> None:
+        status_style = GOOD if report.status == "complete" else WARN
+        self.header("Compare v1 → v2", Text(report.status.upper(), style=status_style))
+        self.field(
+            "v1",
+            (report.v1_skill, "bold"),
+            DOT,
+            report.v1_sha256[:12],
+            DOT,
+            report.v1_run_id[:12],
+        )
+        self.field(
+            "v2",
+            (report.v2_skill, "bold"),
+            DOT,
+            report.v2_sha256[:12],
+            DOT,
+            report.v2_run_id[:12],
+        )
+        self.field(
+            "Suite",
+            report.suite_sha256[:12],
+            DOT,
+            report.agent,
+            DOT,
+            "shared baseline" if report.shared_baseline else "separate baselines",
+        )
+        for warning in report.warnings:
+            self.line(("!  ", WARN), warning)
+        for model in report.models:
+            cmp = report.comparisons[model]
+            self.console.print()
+            action_text = cmp.action.replace("_", " ").upper()
+            style = ACTIONS.get(cmp.action, WARN)
+            self.split(
+                Text.assemble((model, "bold")),
+                Text.assemble(
+                    (action_text, style),
+                    DOT,
+                    (f"{cmp.confidence} · {cmp.evidence_basis}", MUTED),
+                ),
+            )
+            self.line(cmp.reason)
+            base_s = f"{cmp.baseline_rate:.0%}" if cmp.baseline_rate is not None else "—"
+            v1_s = f"{cmp.v1_rate:.0%}" if cmp.v1_rate is not None else "—"
+            v2_s = f"{cmp.v2_rate:.0%}" if cmp.v2_rate is not None else "—"
+            p_s = f" (p={cmp.v2_vs_v1_p_value:.3g})" if cmp.v2_vs_v1_p_value is not None else ""
+            self.field(
+                "Rates",
+                f"base {base_s}  →  v1 {v1_s}  →  v2 {v2_s}",
+                DOT,
+                f"v2-v1 {pp(cmp.v2_vs_v1_delta)}{p_s}",
+            )
+            rr1 = f"{cmp.read_rate_v1:.0%}" if cmp.read_rate_v1 is not None else "—"
+            rr2 = f"{cmp.read_rate_v2:.0%}" if cmp.read_rate_v2 is not None else "—"
+            self.field(
+                "Reads",
+                f"v1 {rr1}  →  v2 {rr2}",
+                DOT,
+                f"+{len(cmp.improved_tasks)} improved / -{len(cmp.regressed_tasks)} regressed / ={len(cmp.unchanged_tasks)} unchanged",
+            )
+            if cmp.tokens_delta_v2_vs_v1 is not None or cmp.latency_delta_ms_v2_vs_v1 is not None:
+                self.field(
+                    "Cost Δ",
+                    f"tokens {_change(cmp.tokens_delta_v2_vs_v1, 'tok')}",
+                    DOT,
+                    f"latency {_change(cmp.latency_delta_ms_v2_vs_v1, 'ms')}",
+                )
+            if cmp.control_regressions:
+                self.field("Controls", ("Regressed: " + ", ".join(cmp.control_regressions), BAD))
+            if details and cmp.tasks:
+                self.console.print()
+                for t in cmp.tasks:
+                    marker, tstyle = {
+                        "improved": ("↑ improved", GOOD),
+                        "regressed": ("↓ regressed", BAD),
+                        "unchanged": ("= unchanged", MUTED),
+                        "incomplete": ("? incomplete", WARN),
+                    }[t.direction]
+                    r1_s = f"{t.v1_rate:.0%}" if t.v1_rate is not None else "—"
+                    r2_s = f"{t.v2_rate:.0%}" if t.v2_rate is not None else "—"
+                    self.line(
+                        (f"{t.task_id:<28}", "bold"),
+                        f" [{t.kind:<7}]  v1 {r1_s:>4} → v2 {r2_s:>4}  ",
+                        (marker, tstyle),
+                        literal=True,
+                    )

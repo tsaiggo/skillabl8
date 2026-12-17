@@ -256,6 +256,10 @@ class Judge:
             for t in self.plan.suite.tasks
             if author and t.kind == "author" and t.expect.manual
         ]
+        if (gen := self.plan.suite.generation) and gen.oracle == "blind_rubric":
+            for name in (gen.generator_model, gen.resolved_model):
+                if name:
+                    generators.append(name)
         overlap = any(_model_key(g) in names for g in generators if g)
         scored = counts["scored"]
         return JudgeSummary(

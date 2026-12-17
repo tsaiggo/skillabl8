@@ -46,7 +46,7 @@ _AI_STYLE = re.compile(
 )
 
 _WEB = (
-    r"(?:(?:a|an|beautiful|distinctive|responsive|modern|polished|production-grade|web|frontend|"
+    r"(?:(?:a|an|beautiful|distinctive|editorial|responsive|modern|polished|production-grade|web|frontend|"
     r"product|user|mobile|react),? ){0,4}"
     r"(?:landing pages?|web ?(?:sites?|pages?|apps?)|interfaces?|dashboards?|ui(?: components?)?|"
     r"frontend(?:s| components?)?)\b"

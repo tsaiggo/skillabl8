@@ -1,7 +1,6 @@
 """Build frozen suites from bounded scenarios. A proposer never supplies the answer key."""
 
 import json
-import os
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -11,7 +10,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, StringConstraints, ValidationError
 
-from . import csv_cases, property_cases, scenario_provider
+from . import csv_cases, property_cases, providers, scenario_provider
 from .audit import Candidate, prepare_try, save_suite
 from .capabilities import classify
 from .generate import generate
@@ -52,7 +51,7 @@ class Catalog:
         return "curated"
 
 
-def catalog(skill: Skill, profile: str | None = None) -> Catalog:
+def catalog(skill: Skill, profile: str | None = None, *, allow_external: bool = False) -> Catalog:
     if issue := implicit_issue(skill):
         raise ValueError(issue)
     if profile is not None and (
@@ -62,7 +61,10 @@ def catalog(skill: Skill, profile: str | None = None) -> Catalog:
             "Choose a matching automatic --profile. For blind review use try --benchmark."
         )
     draft = generate(
-        skill, independent=True, profile="test_design" if profile == "property" else profile
+        skill,
+        independent=True,
+        profile="test_design" if profile == "property" else profile,
+        allow_external=allow_external,
     )
     if draft.source == "unsupported":
         raise ValueError(draft.reason)
@@ -177,14 +179,38 @@ def _check_grader(task: Task) -> None:
 
 
 def build(
-    skill: Skill, cat: Catalog, count: int, seed: int, generator: str | None, timeout: int
+    skill: Skill,
+    cat: Catalog,
+    count: int,
+    seed: int,
+    generator: str | None,
+    timeout: int,
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+    allow_external: bool = False,
 ) -> Candidate:
     resolved = None
     if generator:
-        if not os.getenv("CODEX_API_KEY", "").strip():
-            raise ValueError("Set CODEX_API_KEY for model-assisted generation.")
+        providers.check_credentials(
+            generator,
+            provider=provider,
+            base_url=base_url,
+            purpose="model-assisted generation",
+        )
+        propose_extra: dict[str, object] = {}
+        if provider is not None:
+            propose_extra["provider"] = provider
+        if base_url is not None:
+            propose_extra["base_url"] = base_url
+        if retries:
+            propose_extra["retries"] = retries
         resolved, raw = scenario_provider.propose(
-            generator, _brief(cat, count, seed), timeout=timeout
+            generator,
+            _brief(cat, count, seed),
+            timeout=timeout,
+            **propose_extra,  # type: ignore[arg-type]
         )
         scenarios = _validate_proposal(raw, cat, count)
     else:
@@ -242,7 +268,7 @@ def build(
     suite = Suite(version=1, tasks=tasks, generation=meta)
     if resolve_skill(str(skill.path), []) != skill:
         raise ValueError("The skill changed during generation. Retry with the intended package.")
-    candidate = prepare_try(skill, suite, None)
+    candidate = prepare_try(skill, suite, None, allow_external=allow_external)
     evidence = candidate.finding.task_evidence
     if not evidence or evidence.warning:
         raise ValueError(
@@ -277,12 +303,16 @@ def generate_suite(
     generator: str | None,
     run: bool,
     timeout: int,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+    allow_external: bool = False,
 ) -> dict:
     if run and (not generator or not output):
         raise ValueError("Model generation requires --generator MODEL and --output FILE.")
     if generator is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", generator):
         raise ValueError("Invalid generator model ID.")
-    cat = catalog(skill, profile)
+    cat = catalog(skill, profile, allow_external=allow_external)
     count = cases - 2 if cases is not None else len(cat.families)
     if cat.curated and (generator or count > len(cat.families)):
         raise ValueError(
@@ -302,7 +332,18 @@ def generate_suite(
     )
     if generator and not run:
         return dict(**summary, mode="plan", output=None, model_called=False)
-    candidate = build(skill, cat, count, seed, generator, timeout)
+    candidate = build(
+        skill,
+        cat,
+        count,
+        seed,
+        generator,
+        timeout,
+        provider=provider,
+        base_url=base_url,
+        retries=retries,
+        allow_external=allow_external,
+    )
     meta = candidate.finding.generation
     assert meta is not None
     if dest:

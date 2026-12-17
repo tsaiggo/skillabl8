@@ -116,15 +116,37 @@ def _request_json(
         raise ValueError(f"Expected one complete JSON object for {purpose}.") from None
 
 
-def propose(model: str, prompt: str, *, timeout: int = 90) -> tuple[str, dict]:
+def propose(
+    model: str,
+    prompt: str,
+    *,
+    timeout: int = 90,
+    provider: str | None = None,
+    base_url: str | None = None,
+    retries: int = 0,
+) -> tuple[str, dict]:
     """Return the resolved model ID and untrusted JSON. The caller checks the scenario schema."""
     if "JSON" not in prompt:
         raise ValueError("The generator prompt must explicitly request JSON.")
-    return _request_json(
+    from . import providers
+
+    vendor, _ = providers.resolve_provider(model, provider=provider, base_url=base_url)
+    if vendor == "openai" and provider is None and base_url is None and retries == 0:
+        return _request_json(
+            model,
+            prompt,
+            timeout=timeout,
+            connection_type=HTTPSConnection,
+            response_format={"type": "json_object"},
+            purpose="scenario generation",
+        )
+    return providers.request_json(
         model,
-        prompt,
+        [providers.TextPart(prompt)],
         timeout=timeout,
-        connection_type=HTTPSConnection,
         response_format={"type": "json_object"},
         purpose="scenario generation",
+        provider=provider,
+        base_url=base_url,
+        retries=retries,
     )

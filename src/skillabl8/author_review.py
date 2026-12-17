@@ -76,7 +76,11 @@ def blind_form(
         if not task.expect.manual:
             continue
         case = cases.get(task.id)
-        rubric = plan.suite.benchmark.rubrics.get(task.id) if plan.suite.benchmark else None
+        rubric = (
+            plan.suite.benchmark.rubrics.get(task.id)
+            if plan.suite.benchmark
+            else (plan.suite.generation.rubrics.get(task.id) if plan.suite.generation else None)
+        )
         if case is None and rubric is None:
             raise ValueError("Manual review requires the original rubric.")
         for model, repeat in product(plan.models, range(1, plan.runs + 1)):

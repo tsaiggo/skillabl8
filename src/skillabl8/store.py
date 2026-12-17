@@ -281,7 +281,13 @@ class Store:
         pairs: dict[str, list[Pair]] = {m: [] for m in plan.models}
         authors = {m: _Outcomes() for m in plan.models}
         packs: dict[tuple[str, str, bool], _Outcomes] = defaultdict(_Outcomes)
+        universal: dict[tuple[str, bool], _Outcomes] = defaultdict(_Outcomes)
         manifest = plan.suite.benchmark
+        gen_rubrics = (
+            plan.suite.generation.rubrics
+            if plan.suite.generation and plan.suite.generation.oracle == "blind_rubric"
+            else {}
+        )
         has_automatic = any(t.kind in ("target", "control") for t in plan.suite.tasks)
         author_only = all(t.kind == "author" for t in plan.suite.tasks)
         complete: dict[tuple[str, Arm], list[Trial]] = {
@@ -303,6 +309,12 @@ class Store:
                 rubric = manifest.rubrics.get(task.id)
                 control = rubric.control if rubric else task.kind == "control"
                 bucket = packs[model, pack, control]
+                bucket.add(pair, success, task.expect.manual, model, grades)
+                if success and b:
+                    bucket.reads[b.skill_read] += 1
+            elif task.id in gen_rubrics:
+                rubric = gen_rubrics[task.id]
+                bucket = universal[model, rubric.control]
                 bucket.add(pair, success, task.expect.manual, model, grades)
                 if success and b:
                     bucket.reads[b.skill_read] += 1
@@ -339,26 +351,42 @@ class Store:
             warning = warning or GROUP_NOTE
         if checksum is None:
             warning = "Run was not finalized."
-        summaries = {
-            m: author_results[m].scored if author_only else analyze(p, withhold=warning)
-            for m, p in pairs.items()
-        }
-        assessments: dict[str, Assessment] = {}
         blind_graded = (
             not has_automatic
             and not author_only
-            and manifest is not None
+            and (manifest is not None or bool(gen_rubrics))
             and (review_in is not None or judge_in is not None)
         )
-        for m in plan.models:
-            if blind_graded and manifest is not None:
-                t_pairs = [p for slug in manifest.packs for p in packs[m, slug, False].scored]
-                c_pairs = [p for slug in manifest.packs for p in packs[m, slug, True].scored]
-                pending_count = sum(
-                    packs[m, slug, is_ctrl].pending
-                    for slug in manifest.packs
-                    for is_ctrl in (False, True)
+        summaries = {
+            m: (
+                author_results[m].scored
+                if author_only
+                else (
+                    analyze(
+                        [*universal[m, False].scored, *universal[m, True].scored],
+                        withhold=warning,
+                    )
+                    if blind_graded and gen_rubrics
+                    else analyze(p, withhold=warning)
                 )
+            )
+            for m, p in pairs.items()
+        }
+        assessments: dict[str, Assessment] = {}
+        for m in plan.models:
+            if blind_graded and (manifest is not None or gen_rubrics):
+                if manifest is not None:
+                    t_pairs = [p for slug in manifest.packs for p in packs[m, slug, False].scored]
+                    c_pairs = [p for slug in manifest.packs for p in packs[m, slug, True].scored]
+                    pending_count = sum(
+                        packs[m, slug, is_ctrl].pending
+                        for slug in manifest.packs
+                        for is_ctrl in (False, True)
+                    )
+                else:
+                    t_pairs = list(universal[m, False].scored)
+                    c_pairs = list(universal[m, True].scored)
+                    pending_count = universal[m, False].pending + universal[m, True].pending
                 blocked_reason: str | None = None
                 if judge is not None:
                     if m in judge.overlaps:
@@ -383,6 +411,7 @@ class Store:
                     evidence=plan.task_evidence,
                     judge_blocked_reason=blocked_reason,
                     pending_pairs=pending_count,
+                    model=m,
                 )
             else:
                 assessments[m] = assess(
@@ -405,7 +434,8 @@ class Store:
                 complete=checksum is not None
                 and not summaries[m].incomplete_pairs
                 and not authors[m].missing
-                and not any(p.missing for (name, _, _), p in packs.items() if name == m),
+                and not any(p.missing for (name, _, _), p in packs.items() if name == m)
+                and not any(p.missing for (name, _), p in universal.items() if name == m),
             )
             for m in plan.models
             if plan.purpose != "eval" and plan.agent != "demo"

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .advice import Reads
 from .author import AuthorResult
+from .compare import CompareReport
 from .store import Report
 
 # Keep this an allowlist. Never send raw answers, errors or machine paths into the page.
@@ -124,6 +125,7 @@ def export_html(report: Report, destination: Path) -> Path:
             "oracle": gen.oracle,
             "families": gen.family_count,
             "overlap": [model for model in report.models if gen.overlaps(model)],
+            **({"blinded_from": gen.blinded_from} if gen.blinded_from else {}),
         }
     if report.agent != "demo":
         data.update(
@@ -139,6 +141,24 @@ def export_html(report: Report, destination: Path) -> Path:
     # Script elements are parsed as raw text even with type=application/json.
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     page = template.replace("/*SKILLABL8_DATA*/", payload)
+    target.parent.mkdir(exist_ok=True, parents=True)
+    try:
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(page)
+    except FileExistsError as exc:
+        raise ValueError(f"{target} already exists. Choose a new report filename.") from exc
+    return target
+
+
+def export_compare_html(report: CompareReport, destination: Path) -> Path:
+    """Export an offline v1 -> v2 comparison report using strictly public aggregates."""
+    target = destination.expanduser().absolute()
+    if target.suffix.lower() not in {".html", ".htm"}:
+        raise ValueError("Choose an .html or .htm file for the report")
+    template = files("skillabl8").joinpath("compare.html").read_text(encoding="utf-8")
+    data = report.model_dump(mode="json")
+    payload = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
+    page = template.replace("/*SKILLABL8_COMPARE_DATA*/", payload)
     target.parent.mkdir(exist_ok=True, parents=True)
     try:
         with target.open("x", encoding="utf-8") as stream:

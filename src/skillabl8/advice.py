@@ -238,6 +238,9 @@ def assess(
     if suite.benchmark and not target_ids:
         decision = "insufficient_evidence"
         reason = "Blind reviews are descriptive only. No independently scored targets."
+    if suite.generation and suite.generation.oracle == "blind_rubric" and not target_ids:
+        decision = "insufficient_evidence"
+        reason = "Blind-rubric generated cases require human review or cross-family LLM judge before deciding."
     # Ties can only defer installation on fully checked, independent tasks.
     can_defer = bool(
         finalized
@@ -309,12 +312,29 @@ def assess_blind(
     evidence: TaskEvidence | None,
     judge_blocked_reason: str | None = None,
     pending_pairs: int = 0,
+    model: str = "",
 ) -> Assessment:
-    """Assess shared qualitative or visual benchmarks graded by blind review or cross-family judge."""
-    rubrics = suite.benchmark.rubrics if suite.benchmark else {}
+    """Assess shared or universally synthesized blind-rubric suites."""
+    rubrics = (
+        suite.benchmark.rubrics
+        if suite.benchmark
+        else (suite.generation.rubrics if suite.generation else {})
+    )
+    generation = suite.generation
+    grouped = generation is not None and generation.grouped
+    overlap = bool(generation and model and generation.overlaps(model))
     target_ids = {tid for tid, r in rubrics.items() if not r.control}
     control_ids = {tid for tid, r in rubrics.items() if r.control}
-    target = analyze(target_pairs)
+    target = analyze(target_pairs, withhold=GROUP_NOTE if grouped else None)
+    decision_targets = None
+    if generation and grouped:
+        grouped_pairs = [
+            p.model_copy(update={"task_id": generation.families[p.task_id], "repeat": i})
+            for i, p in enumerate(target_pairs)
+            if p.task_id in generation.families
+        ]
+        decision_targets = analyze(grouped_pairs)
+    eval_targets = decision_targets or target
     controls = analyze(control_pairs) if control_pairs else None
     by_task = {tid: Counter[str]() for tid in target_ids | control_ids}
     scoped = [t for t in enabled if t.task_id in by_task]
@@ -337,13 +357,15 @@ def assess_blind(
 
     if synthetic or not finalized:
         reason = "Unfinished or synthetic run cannot support a blind-review decision."
+    elif overlap:
+        reason = OVERLAP_NOTE
     elif evidence is None or evidence.duplicates or not evidence.provenance_checked:
         reason = (evidence.warning if evidence else None) or "Review task provenance."
     elif judge_blocked_reason:
         reason = judge_blocked_reason
     elif pending_pairs or target.incomplete_pairs or (controls and controls.incomplete_pairs):
         reason = "Some blind-review pairs remain pending or incomplete."
-    elif target.tasks < 3:
+    elif eval_targets.tasks < 3:
         reason = "Need at least 3 graded target tasks for a blind-review recommendation."
     elif target_reads.verified != target.complete_pairs:
         if target_reads.partial:
@@ -355,18 +377,18 @@ def assess_blind(
     elif controls is None or not controls.baseline_rate:
         reason = "Need passing baseline controls to guard against side effects."
     else:
-        tier: Confidence = "medium" if target.tasks >= 6 else "low"
-        delta = target.delta or 0.0
-        strong_gain = target.verdict == "beneficial" or (
-            target.task_wins >= 3 and target.task_losses == 0 and delta >= 0.5
+        tier: Confidence = "medium" if eval_targets.tasks >= 6 else "low"
+        delta = eval_targets.delta or 0.0
+        strong_gain = eval_targets.verdict == "beneficial" or (
+            eval_targets.task_wins >= 3 and eval_targets.task_losses == 0 and delta >= 0.5
         )
-        strong_loss = target.verdict == "harmful" or (
-            target.task_losses >= 3 and target.task_wins == 0 and delta <= -0.5
+        strong_loss = eval_targets.verdict == "harmful" or (
+            eval_targets.task_losses >= 3 and eval_targets.task_wins == 0 and delta <= -0.5
         )
         if strong_loss:
             if controls.task_wins:
                 reason = "Targets declined while controls improved. Check task roles."
-            elif target.task_wins:
+            elif eval_targets.task_wins or (grouped and target.task_wins):
                 decision = "optimize"
                 confidence = tier
                 reason = f"Mixed {source_label} results with overall regression. Narrow scope."
@@ -375,7 +397,7 @@ def assess_blind(
                 confidence = tier
                 reason = f"Targets regressed under {source_label} with verified process reads."
         elif strong_gain:
-            if regressions or target.task_losses:
+            if regressions or eval_targets.task_losses or (grouped and target.task_losses):
                 decision = "optimize"
                 confidence = tier
                 reason = f"Target gains under {source_label} came with regressions."
@@ -402,7 +424,7 @@ def assess_blind(
             reason = f"No clear directional effect under {source_label}."
 
     return Assessment(
-        generator_overlap=False,
+        generator_overlap=overlap,
         recommendation=decision,
         confidence=confidence,
         evidence_basis=basis,
@@ -415,7 +437,7 @@ def assess_blind(
         reads_by_task={key: Reads(**value) for key, value in by_task.items()},
         evaluators={t.id: t.expect.evaluators for t in suite.tasks if t.id in by_task},
         targets=target,
-        decision_targets=None,
+        decision_targets=decision_targets,
         can_defer=can_defer,
         controls=controls,
         control_regressions=regressions,

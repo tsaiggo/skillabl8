@@ -51,20 +51,66 @@ def _model_key(model: str) -> str:
     return re.sub(r"[\s_-]", "", name)
 
 
+class Viewport(StrictModel):
+    width: int = Field(ge=100, le=4096)
+    height: int = Field(ge=100, le=4096)
+
+
+class BenchmarkRubric(StrictModel):
+    criteria: list[Text] = Field(min_length=1, max_length=32)
+    control: bool
+    modality: Literal["text", "visual"] = "text"
+    viewports: list[Viewport] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_modality(self) -> Self:
+        if self.modality == "visual":
+            if not 1 <= len(self.viewports) <= 4:
+                raise ValueError("Visual rubrics require 1 to 4 viewports.")
+            if len({(v.width, v.height) for v in self.viewports}) != len(self.viewports):
+                raise ValueError("Duplicate viewport in visual rubric.")
+        elif self.viewports:
+            raise ValueError("Only visual rubrics may declare viewports.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if self.modality == "text":
+            data.pop("modality", None)
+        if not self.viewports:
+            data.pop("viewports", None)
+        return data
+
+
 class Generation(StrictModel):
     """Frozen scenario provenance. The checksum catches edits, not deliberate forgery."""
 
     recipe: Literal[1] = 1
-    profile: Literal["csv", "property", "review", "refactor", "test_design"]
+    profile: Literal["csv", "property", "review", "refactor", "test_design", "universal"]
     seed: int = Field(ge=0, lt=2**31)
     generator_model: GeneratorID | None
     resolved_model: GeneratorID | None
     skill_sha256: Fingerprint
     families: dict[Identifier, Identifier]
-    oracle: Literal["csv_roundtrip", "bounded_property", "curated"]
+    oracle: Literal["csv_roundtrip", "bounded_property", "curated", "blind_rubric"]
     checked_inputs: int = Field(ge=0)
     faulty_outputs: int = Field(ge=0)
+    rubrics: dict[Identifier, BenchmarkRubric] = Field(default_factory=dict)
+    blinded_from: list[str] = Field(default_factory=list)
+    capability_brief: str | None = None
     checksum: Fingerprint
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if not self.rubrics:
+            data.pop("rubrics", None)
+        if not self.blinded_from:
+            data.pop("blinded_from", None)
+        if self.capability_brief is None:
+            data.pop("capability_brief", None)
+        return data
 
     @property
     def family_count(self) -> int:
@@ -250,38 +296,6 @@ class AuthorManifest(StrictModel):
         return False if len(known) == len(self.cases) else None
 
 
-class Viewport(StrictModel):
-    width: int = Field(ge=100, le=4096)
-    height: int = Field(ge=100, le=4096)
-
-
-class BenchmarkRubric(StrictModel):
-    criteria: list[Text] = Field(min_length=1, max_length=32)
-    control: bool
-    modality: Literal["text", "visual"] = "text"
-    viewports: list[Viewport] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def check_modality(self) -> Self:
-        if self.modality == "visual":
-            if not 1 <= len(self.viewports) <= 4:
-                raise ValueError("Visual rubrics require 1 to 4 viewports.")
-            if len({(v.width, v.height) for v in self.viewports}) != len(self.viewports):
-                raise ValueError("Duplicate viewport in visual rubric.")
-        elif self.viewports:
-            raise ValueError("Only visual rubrics may declare viewports.")
-        return self
-
-    @model_serializer(mode="wrap")
-    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
-        data = handler(self)
-        if self.modality == "text":
-            data.pop("modality", None)
-        if not self.viewports:
-            data.pop("viewports", None)
-        return data
-
-
 class BenchmarkManifest(StrictModel):
     """Portable across skills. Never include skill-specific author cases in this digest."""
 
@@ -343,8 +357,10 @@ class Suite(StrictModel):
             if gen:
                 raise ValueError("Use one source for independent tasks.")
             self.benchmark.validate_tasks(self.tasks)
-        elif any(
-            t.kind == "qualitative" or re.match(r"^abl8b-[a-z_]+-.+", t.id) for t in self.tasks
+        elif any(re.match(r"^abl8b-[a-z_]+-.+", t.id) for t in self.tasks):
+            raise ValueError("Benchmark tasks require their original provenance.")
+        elif any(t.kind == "qualitative" for t in self.tasks) and not (
+            gen and gen.oracle == "blind_rubric"
         ):
             raise ValueError("Benchmark tasks require their original provenance.")
         authors = {t.id for t in self.tasks if t.kind == "author"}
@@ -357,15 +373,34 @@ class Suite(StrictModel):
         elif authors:
             raise ValueError("Author tasks require their original provenance.")
         if gen:
-            targets = {t.id for t in self.tasks if t.kind == "target"}
-            if (
-                not targets
-                or targets != set(gen.families)
-                or len(self.tasks) - len(targets) - len(authors) != 2
-                or bool(gen.generator_model) != bool(gen.resolved_model)
-                or gen.signature([t for t in self.tasks if t.kind != "author"]) != gen.checksum
-            ):
-                raise ValueError("Frozen suite or provenance changed. Regenerate the suite.")
+            non_author = [t for t in self.tasks if t.kind != "author"]
+            if gen.oracle == "blind_rubric":
+                qual_ids = {t.id for t in non_author if t.kind == "qualitative"}
+                target_ids = {tid for tid, r in gen.rubrics.items() if not r.control}
+                control_ids = {tid for tid, r in gen.rubrics.items() if r.control}
+                if (
+                    gen.profile != "universal"
+                    or len(non_author) != len(qual_ids)
+                    or set(gen.rubrics) != qual_ids
+                    or len(target_ids) < 3
+                    or not control_ids
+                    or target_ids != set(gen.families)
+                    or bool(gen.generator_model) != bool(gen.resolved_model)
+                    or gen.signature(non_author) != gen.checksum
+                ):
+                    raise ValueError("Frozen suite or provenance changed. Regenerate the suite.")
+            else:
+                targets = {t.id for t in self.tasks if t.kind == "target"}
+                if (
+                    gen.profile == "universal"
+                    or gen.rubrics
+                    or not targets
+                    or targets != set(gen.families)
+                    or len(self.tasks) - len(targets) - len(authors) != 2
+                    or bool(gen.generator_model) != bool(gen.resolved_model)
+                    or gen.signature(non_author) != gen.checksum
+                ):
+                    raise ValueError("Frozen suite or provenance changed. Regenerate the suite.")
         elif {"abl8g-control-id", "abl8g-control-count"} <= {t.id for t in self.tasks}:
             raise ValueError("Generated tasks require their original provenance.")
         return self

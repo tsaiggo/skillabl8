@@ -165,9 +165,11 @@ def _candidate(
             raise ValueError(f"Cannot override unsupported runtime requirements for {skill.name}")
         suite.validate_workspace()
         check_suite_location(skill, suite, suite_path)
+        is_blind_generated = bool(suite.generation and suite.generation.oracle == "blind_rubric")
         if (
             not author_only
             and not suite.benchmark
+            and not is_blind_generated
             and {t.kind for t in suite.tasks if t.kind != "author"}
             != {
                 "target",
@@ -178,7 +180,16 @@ def _candidate(
         if generated.suite is None or generated.suite.sha256 != suite.sha256:
             source, reason = "manual", "Using custom tasks and checks."
         if suite.generation:
-            source, reason = "generated", "Frozen suite. Review coverage before acting."
+            if is_blind_generated:
+                has_vis = any(r.modality == "visual" for r in suite.generation.rubrics.values())
+                source = "generated"
+                reason = (
+                    "Blind-synthesized visual suite. Renders HTML locally for blind review or cross-family judging."
+                    if has_vis
+                    else "Blind-synthesized suite. Grade with human blind review or cross-family LLM judge."
+                )
+            else:
+                source, reason = "generated", "Frozen suite. Review coverage before acting."
         if suite.benchmark:
             source, reason = "benchmark", "Shared public tasks. Review the fit before running."
         if suite.author:
@@ -216,7 +227,14 @@ def _candidate(
     else:
         status = "needs_suite"
     tasks = suite.tasks if suite else []
-    rubrics = suite.benchmark.rubrics if suite and suite.benchmark else {}
+    rubrics = (
+        suite.benchmark.rubrics
+        if suite and suite.benchmark
+        else (suite.generation.rubrics if suite and suite.generation else {})
+    )
+    eval_list = sorted({e for task in tasks for e in task.expect.evaluators})
+    if any(r.modality == "visual" for r in rubrics.values()) and "visual" not in eval_list:
+        eval_list = sorted([*eval_list, "visual"])
     return Candidate(
         skill,
         suite,
@@ -239,7 +257,7 @@ def _candidate(
             + sum(not r.control for r in rubrics.values()),
             controls=sum(t.kind == "control" for t in tasks)
             + sum(r.control for r in rubrics.values()),
-            evaluators=sorted({e for task in tasks for e in task.expect.evaluators}),
+            evaluators=eval_list,
         ),
         unmatched_benchmark=suite is None and (unmatched_benchmark or benchmarks == ["auto"]),
     )

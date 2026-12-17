@@ -53,9 +53,11 @@ def classify_tasks(
     *,
     replay_only: bool = False,
     author_inputs: list[Task] | None = None,
+    allow_skill_sha_mismatch: bool = False,
 ) -> TaskEvidence:
-    if (suite.generation and suite.generation.skill_sha256 != skill.sha256) or (
-        suite.author and suite.author.skill_sha256 != skill.sha256
+    if not allow_skill_sha_mismatch and (
+        (suite.generation and suite.generation.skill_sha256 != skill.sha256)
+        or (suite.author and suite.author.skill_sha256 != skill.sha256)
     ):
         raise ValueError("Skill hash differs from the frozen suite. Regenerate for this package.")
     size = (skill.path / "SKILL.md").stat().st_size
