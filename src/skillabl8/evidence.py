@@ -47,7 +47,17 @@ def task_input(task: Task) -> tuple[str, tuple[tuple[str, str], ...]]:
     return _normalized(task.prompt).rstrip(".。!? "), files
 
 
-def classify_tasks(skill: Skill, suite: Suite, *, replay_only: bool = False) -> TaskEvidence:
+def classify_tasks(
+    skill: Skill,
+    suite: Suite,
+    *,
+    replay_only: bool = False,
+    author_inputs: list[Task] | None = None,
+) -> TaskEvidence:
+    if (suite.generation and suite.generation.skill_sha256 != skill.sha256) or (
+        suite.author and suite.author.skill_sha256 != skill.sha256
+    ):
+        raise ValueError("Skill hash differs from the frozen suite. Regenerate for this package.")
     size = (skill.path / "SKILL.md").stat().st_size
     # Custom eval accepts larger manifests than the offline question generator.
     # Keep their descriptive scores, but do not infer from uninspectable inputs.
@@ -62,6 +72,13 @@ def classify_tasks(skill: Skill, suite: Suite, *, replay_only: bool = False) -> 
         replayed = [task.id for task in suite.tasks if task.kind == "target"]
     elif can_inspect:
         replayed = replayed_targets(skill, suite)
+    if author_inputs:
+        known = {task_input(t) for t in author_inputs}
+        replayed.extend(
+            t.id
+            for t in suite.tasks
+            if t.kind == "target" and t.id not in replayed and task_input(t) in known
+        )
     return TaskEvidence(
         replayed=replayed,
         duplicates=[task for group in groups.values() if len(group) > 1 for task in group],

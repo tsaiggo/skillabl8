@@ -86,20 +86,25 @@ class Trial(StrictModel):
 
 
 @contextmanager
-def _workspace(skill: Skill, arm: Arm) -> Iterator[Path]:
+def _workspace(skill: Skill, arm: Arm, suite: Suite | None = None) -> Iterator[Path]:
     with TemporaryDirectory(prefix="skillabl8-") as folder:
         base = Path(folder).resolve()
         work = base / "work"
         work.mkdir()
         if arm == "enabled":
-            copy_skill(skill, work / ".agents/skills/target")
+            frozen = suite.author.cases.values() if suite and suite.author else ()
+            copy_skill(
+                skill,
+                work / ".agents/skills/target",
+                private_sha256=frozenset(c.source_sha256 for c in frozen),
+            )
         yield base
 
 
-async def preflight(agent: Agent, skill: Skill) -> None:
+async def preflight(agent: Agent, skill: Skill, suite: Suite | None = None) -> None:
     """Check both environments before starting any potentially billable work."""
     for arm in ARMS:
-        with _workspace(skill, arm) as base:
+        with _workspace(skill, arm, suite) as base:
             async with asyncio.timeout(30):
                 await agent.check(base, skill, arm)
 
@@ -109,7 +114,7 @@ async def _trial(
 ) -> Trial:
     record = Trial(model=model, task_id=task.id, repeat=repeat, arm=arm)
     try:
-        with _workspace(plan.skill, arm) as base:
+        with _workspace(plan.skill, arm, plan.suite) as base:
             work = base / "work"
             task.prepare(work)
             async with asyncio.timeout(30):
@@ -133,8 +138,7 @@ async def _trial(
             record.input_tokens = result.input_tokens
             record.output_tokens = result.output_tokens
             record.files = task.collect(work)
-            record.checks = task.expect.grade(record.answer, record.files)
-            record.passed = all(record.checks.values())
+            record.checks, record.passed = task.expect.score(record.answer, record.files)
     except (ValueError, OSError, TimeoutError, RuntimeError) as error:
         record.error = str(error).strip() or type(error).__name__
         record.passed = None

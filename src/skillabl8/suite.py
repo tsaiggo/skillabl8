@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
 
@@ -29,6 +30,53 @@ class StrictModel(BaseModel):
 
 type Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 type Identifier = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")]
+type Fingerprint = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+type GeneratorID = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")]
+
+
+def _model_key(model: str) -> str:
+    # Most providers prefix an ID or return a dated snapshot of the requested alias.
+    name = model.strip().casefold().rsplit("/", 1)[-1].removeprefix("openai:")
+    name = re.sub(r"[-_ ]\d{4}[-_]?\d{2}[-_]?\d{2}$", "", name)
+    return re.sub(r"[\s_-]", "", name)
+
+
+class Generation(StrictModel):
+    """Frozen scenario provenance. The checksum catches edits, not deliberate forgery."""
+
+    recipe: Literal[1] = 1
+    profile: Literal["csv", "property", "review", "refactor", "test_design"]
+    seed: int = Field(ge=0, lt=2**31)
+    generator_model: GeneratorID | None
+    resolved_model: GeneratorID | None
+    skill_sha256: Fingerprint
+    families: dict[Identifier, Identifier]
+    oracle: Literal["csv_roundtrip", "bounded_property", "curated"]
+    checked_inputs: int = Field(ge=0)
+    faulty_outputs: int = Field(ge=0)
+    checksum: Fingerprint
+
+    @property
+    def family_count(self) -> int:
+        return len(set(self.families.values()))
+
+    @property
+    def grouped(self) -> bool:
+        return self.family_count < len(self.families)
+
+    def overlaps(self, model: str) -> bool:
+        return any(
+            _model_key(model) == _model_key(name)
+            for name in (self.generator_model, self.resolved_model)
+            if name
+        )
+
+    def signature(self, tasks: list["Task"]) -> str:
+        obj = {
+            "tasks": [t.model_dump() for t in tasks],
+            "generation": self.model_dump(exclude={"checksum"}),
+        }
+        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
 
 def _check_paths(files: dict[str, str]) -> None:
@@ -47,6 +95,7 @@ def _check_paths(files: dict[str, str]) -> None:
 
 
 class Expectations(StrictModel):
+    manual: bool = False
     answer: Text | None = None
     contains: list[Text] = Field(default_factory=list)
     files: dict[str, str] = Field(default_factory=dict)
@@ -68,10 +117,14 @@ class Expectations(StrictModel):
             data.pop("json_equals", None)
         if self.python_ast is None:
             data.pop("python_ast", None)
+        if not self.manual:
+            data.pop("manual", None)
         return data
 
     @model_validator(mode="after")
     def validate_checks(self) -> Self:
+        if self.manual and select_evaluators(self):
+            raise ValueError("Manual review cannot be combined with automatic checks.")
         if not self.evaluators:
             raise ValueError(
                 "Provide answer, contains, files, json_equals or python_ast for every task"
@@ -81,24 +134,40 @@ class Expectations(StrictModel):
 
     @property
     def evaluators(self) -> list[str]:
-        return list(select_evaluators(self))
+        return ["manual"] if self.manual else list(select_evaluators(self))
 
     def grade(self, answer: str, files: dict[str, str | None]) -> dict[str, bool]:
+        if self.manual:
+            raise ValueError("Manual review required.")
         checks = {}
         for evaluate in select_evaluators(self).values():
             checks.update(evaluate(answer, files))
         return checks
 
+    def score(
+        self, answer: str, files: dict[str, str | None]
+    ) -> tuple[dict[str, bool], bool | None]:
+        if self.manual:
+            return {}, None
+        checks = self.grade(answer, files)
+        return checks, all(checks.values())
+
 
 class Task(StrictModel):
     id: Identifier
-    kind: Literal["target", "control"] = "target"
+    kind: Literal["target", "control", "author", "qualitative"] = "target"
     prompt: Text
     files: dict[str, str] = Field(default_factory=dict)
     expect: Expectations
 
     @model_validator(mode="after")
     def validate_inputs(self) -> Self:
+        if self.expect.manual and self.kind not in ("author", "qualitative"):
+            raise ValueError("Manual cases require a frozen rubric.")
+        if self.kind == "qualitative" and not self.expect.manual:
+            raise ValueError("Qualitative cases require blind review.")
+        if self.kind == "author" and (self.expect.files or self.expect.contains):
+            raise ValueError("Author cases require an exact answer or manual review.")
         _check_paths(self.files)
         return self
 
@@ -132,9 +201,121 @@ class Task(StrictModel):
         return files
 
 
+class AuthorRubric(StrictModel):
+    source: Literal["bundled", "repository"]
+    source_sha256: Fingerprint
+    original_id: Text
+    expected_output: str
+    criteria: list[str]
+    generator_model: str | None = None
+    split: str | None = None
+    provenance: dict[str, str] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if not self.provenance:
+            data.pop("provenance", None)
+        return data
+
+
+class AuthorManifest(StrictModel):
+    skill_sha256: Fingerprint
+    cases: dict[Identifier, AuthorRubric] = Field(min_length=1)
+    skipped: int = Field(ge=0)
+    checksum: Fingerprint
+
+    def signature(self, tasks: list[Task], generation: Generation | None) -> str:
+        obj = {
+            "tasks": [t.model_dump() for t in tasks],
+            "author": self.model_dump(exclude={"checksum"}),
+            "generation": generation.model_dump() if generation else None,
+        }
+        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+    def overlaps(self, model: str) -> bool | None:
+        known = [c.generator_model for c in self.cases.values() if c.generator_model]
+        if any(_model_key(name) == _model_key(model) for name in known):
+            return True
+        return False if len(known) == len(self.cases) else None
+
+
+class Viewport(StrictModel):
+    width: int = Field(ge=100, le=4096)
+    height: int = Field(ge=100, le=4096)
+
+
+class BenchmarkRubric(StrictModel):
+    criteria: list[Text] = Field(min_length=1, max_length=32)
+    control: bool
+    modality: Literal["text", "visual"] = "text"
+    viewports: list[Viewport] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_modality(self) -> Self:
+        if self.modality == "visual":
+            if not 1 <= len(self.viewports) <= 4:
+                raise ValueError("Visual rubrics require 1 to 4 viewports.")
+            if len({(v.width, v.height) for v in self.viewports}) != len(self.viewports):
+                raise ValueError("Duplicate viewport in visual rubric.")
+        elif self.viewports:
+            raise ValueError("Only visual rubrics may declare viewports.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if self.modality == "text":
+            data.pop("modality", None)
+        if not self.viewports:
+            data.pop("viewports", None)
+        return data
+
+
+class BenchmarkManifest(StrictModel):
+    """Portable across skills. Never include skill-specific author cases in this digest."""
+
+    version: Literal[1] = 1
+    packs: list[Identifier] = Field(min_length=1)
+    assignments: dict[Identifier, Identifier]
+    rubrics: dict[Identifier, BenchmarkRubric]
+    checksum: Fingerprint
+
+    def signature(self, tasks: list[Task]) -> str:
+        obj = {
+            "benchmark": self.model_dump(exclude={"checksum"}),
+            "tasks": [t.model_dump() for t in tasks if t.kind != "author"],
+        }
+        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+    def validate_tasks(self, tasks: list[Task]) -> None:
+        if (
+            len(set(self.packs)) != len(self.packs)
+            or set(self.packs) != set(self.assignments.values())
+            or set(self.assignments) != {t.id for t in tasks if t.kind != "author"}
+            or set(self.rubrics) != {t.id for t in tasks if t.kind == "qualitative"}
+            or self.signature(tasks) != self.checksum
+        ):
+            raise ValueError("Frozen suite or benchmark provenance changed.")
+
+
 class Suite(StrictModel):
     version: int = Field(ge=1, le=1)
     tasks: list[Task] = Field(min_length=1)
+    generation: Generation | None = None
+    author: AuthorManifest | None = None
+    benchmark: BenchmarkManifest | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if self.generation is None:
+            data.pop("generation", None)
+        if self.author is None:
+            data.pop("author", None)
+        if self.benchmark is None:
+            data.pop("benchmark", None)
+        return data
 
     @model_validator(mode="after")
     def unique_tasks(self) -> Self:
@@ -147,6 +328,36 @@ class Suite(StrictModel):
             if case in seen:
                 raise ValueError("Duplicate task input. Use --runs for repeats.")
             seen.add(case)
+        gen = self.generation
+        if self.benchmark:
+            if gen:
+                raise ValueError("Use one source for independent tasks.")
+            self.benchmark.validate_tasks(self.tasks)
+        elif any(
+            t.kind == "qualitative" or re.match(r"^abl8b-[a-z_]+-.+", t.id) for t in self.tasks
+        ):
+            raise ValueError("Benchmark tasks require their original provenance.")
+        authors = {t.id for t in self.tasks if t.kind == "author"}
+        if self.author:
+            if (
+                authors != set(self.author.cases)
+                or self.author.signature(self.tasks, gen) != self.author.checksum
+            ):
+                raise ValueError("Frozen suite or author provenance changed.")
+        elif authors:
+            raise ValueError("Author tasks require their original provenance.")
+        if gen:
+            targets = {t.id for t in self.tasks if t.kind == "target"}
+            if (
+                not targets
+                or targets != set(gen.families)
+                or len(self.tasks) - len(targets) - len(authors) != 2
+                or bool(gen.generator_model) != bool(gen.resolved_model)
+                or gen.signature([t for t in self.tasks if t.kind != "author"]) != gen.checksum
+            ):
+                raise ValueError("Frozen suite or provenance changed. Regenerate the suite.")
+        elif {"abl8g-control-id", "abl8g-control-count"} <= {t.id for t in self.tasks}:
+            raise ValueError("Generated tasks require their original provenance.")
         return self
 
     def validate_workspace(self) -> None:
@@ -201,6 +412,8 @@ def load_suite(path: Path) -> Suite:
         # Even with hide_input_in_errors, the field location may be a private key.
         first = error.errors(include_input=False, include_context=False, include_url=False)[0]
         loc = first["loc"]
+        if (not loc and "Frozen suite" in first["msg"]) or "original provenance" in first["msg"]:
+            raise ValueError("Frozen suite or provenance changed. Regenerate the suite.") from error
         where = f" in task {loc[1] + 1}" if len(loc) > 1 and isinstance(loc[1], int) else ""
         detail = first["type"]
         raise ValueError(

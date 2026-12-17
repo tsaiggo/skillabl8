@@ -47,19 +47,27 @@ _EDITS = [
 ]
 
 
-def refactor_cases(description: str) -> Suite | None:
+def matches_refactor(description: str) -> bool:
     if not re.search(
         r"\b(?:(?:python|code|function|method) refactoring|refactor(?:ing)? (?:python|code|functions|methods)\b)|代码重构|重构代码",
         description,
         re.I,
     ):
-        return None
+        return False
     if re.search(
         r"\b(?:java|javascript|typescript|react|rust|swift|go|kotlin|php|ruby|sql|avoid|never|not|tutorial|explain|interview)\b|c[#+]|不要|禁止|面试|讲解",
         description,
         re.I,
     ):
-        return None
+        return False
+    return True
+
+
+def refactor_cases(description: str) -> Suite | None:
+    return refactor_suite() if matches_refactor(description) else None
+
+
+def refactor_suite() -> Suite:
     tasks = [
         Task(
             id=f"refactor-{name}",

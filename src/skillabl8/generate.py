@@ -216,10 +216,30 @@ def replayed_targets(skill: Skill, suite: Suite) -> list[str]:
         key(blocks[i + 1]) for i in range(1, len(blocks), 2) if blocks[i].casefold() in _INPUT
     )
     inputs.discard("")
-    if not inputs:
+    # Free-form worked examples often have no Input label. Only look for long,
+    # structured generated exercises here, never arbitrary short substrings.
+    manifest = (
+        _input_key(skill.description + "\n" + body) if suite.generation or suite.benchmark else ""
+    )
+    if not inputs and not manifest:
         return []
 
     def matches(task: Task) -> bool:
+        if manifest:
+            if _input_key(task.prompt) in manifest:
+                return True
+            profile = (
+                suite.generation.profile
+                if suite.generation
+                else (suite.benchmark.assignments.get(task.id) if suite.benchmark else None)
+            )
+            if profile == "csv":
+                _, _, rows = task.prompt.partition("\n\n")
+                if rows and _input_key(rows) in manifest:
+                    return True
+            if profile == "property":
+                if _input_key(task.prompt.partition("\nA. ")[0]) in manifest:
+                    return True
         # Match full values, not substrings such as '10' inside '210'. A new
         # wrapper, control, ID or answer does not make a documented input novel.
         for line in task.prompt.splitlines():
@@ -311,7 +331,7 @@ def _manifest(skill: Skill) -> tuple[str, str]:
     return re.sub(r"(?m)^name:.*$", "", front[1]), text[front.end() :]
 
 
-def generate(skill: Skill) -> Generated:
+def generate(skill: Skill, *, independent: bool = False, profile: str | None = None) -> Generated:
     """Read only SKILL.md. All diagnostic messages are safe to include in shared reports."""
     try:
         metadata, body = _manifest(skill)
@@ -331,7 +351,7 @@ def generate(skill: Skill) -> Generated:
     zh = bool(re.search(r"[\u4e00-\u9fff]", skill.description))
     examples, mappings = _documented(skill.description, body)
     source, pairs = ("examples", examples) if examples else ("mapping", mappings)
-    if _CSV_TO_JSON.search(skill.description):
+    if profile in (None, "csv") and _CSV_TO_JSON.search(skill.description):
         if _csv_conflict(skill.description, body, pairs):
             return Generated(
                 None,
@@ -339,20 +359,22 @@ def generate(skill: Skill) -> Generated:
                 "The built-in CSV suite expects header keys and string values in an array of "
                 "objects. Supply a suite for this skill's conversion rules.",
             )
-        if not pairs:
+        if independent or not pairs:
             return Generated(
                 _csv_suite(zh),
                 "conversion",
                 "Synthetic CSV to JSON checks use string fields and a header row. "
                 "Review these assumptions.",
             )
-    if not pairs and not _OPEN_ENDED.search(skill.description):
+    if (independent or not pairs) and not _OPEN_ENDED.search(skill.description):
         title = re.search(r"^# +(.{1,120})$", body, re.M)
         purpose = skill.description + ("\n" + title[1] if title else "")
         for label, probe, reason in _PROBES:
+            if profile and label != profile:
+                continue
             if suite := probe(purpose):
                 return Generated(suite, label, reason + " Review the fit before running.")
-    if not pairs or _OPEN_ENDED.search(skill.description):
+    if independent or not pairs or _OPEN_ENDED.search(skill.description):
         return Generated(
             None,
             "needs_suite",

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import yaml
@@ -58,31 +59,36 @@ def _metadata(manifest: Path) -> tuple[str, str]:
     return name, description.strip()
 
 
-def _digest(root: Path) -> str:
-    """Hash relative names, entry types, executable flags and bytes, independent of location."""
-    digest = hashlib.sha256()
+def _entries(root: Path) -> Iterator[tuple[Path, bytes]]:
+    """Keep the original sorted, depth-first package fingerprint order."""
 
-    def visit(folder: Path) -> None:
+    def visit(folder: Path) -> Iterator[tuple[Path, bytes]]:
         for child in sorted(folder.iterdir(), key=lambda p: p.name):
             mode = child.lstat().st_mode
-            digest.update(child.relative_to(root).as_posix().encode() + b"\0")
+            relative = child.relative_to(root)
             if stat.S_ISDIR(mode) and not child.is_junction():
-                digest.update(b"d")
-                visit(child)
+                yield relative, b"d"
+                yield from visit(child)
             elif stat.S_ISREG(mode):
-                digest.update(b"x" if mode & 0o111 else b"f")
+                flag = b"x" if mode & 0o111 else b"f"
                 with child.open("rb") as stream:
-                    digest.update(hashlib.file_digest(stream, "sha256").digest())
+                    yield relative, flag + hashlib.file_digest(stream, "sha256").digest()
             else:
-                raise ValueError(f"link or special file in package: {child.relative_to(root)}")
+                raise ValueError(f"link or special file in package: {relative}")
 
-    visit(root)
+    yield from visit(root)
+
+
+def _digest(entries: Iterable[tuple[Path, bytes]]) -> str:
+    digest = hashlib.sha256()
+    for path, signature in entries:
+        digest.update(path.as_posix().encode() + b"\0" + signature)
     return digest.hexdigest()
 
 
 def _load(root: Path) -> Skill:
     name, description = _metadata(root / "SKILL.md")
-    return Skill(name=name, description=description, path=root, sha256=_digest(root))
+    return Skill(name=name, description=description, path=root, sha256=_digest(_entries(root)))
 
 
 def _canonical(path: Path) -> Path:
@@ -139,16 +145,57 @@ def resolve_skill(ref: str, roots: list[Path]) -> Skill:
     return matches[0]
 
 
-def copy_skill(skill: Skill, destination: Path) -> None:
-    """Stage a fresh package. A stale scan or incomplete copy must never enter a trial."""
+def _private_files(
+    skill: Skill, entries: dict[Path, bytes], private_sha256: frozenset[str]
+) -> set[Path]:
+    """Hide bundled evaluations, and recognize renamed copies by bytes alone."""
+    private = {p for p in entries if p.parts[0].casefold() in {"evals", "evals.json"}}
+    # A frozen suite can outlive its external dataset.
+    keys = {bytes.fromhex(value) for value in private_sha256}
+    keys.update(
+        entries[p][1:]
+        for p in private
+        if p.suffix.casefold() in {".json", ".yaml", ".yml"} and entries[p] != b"d"
+    )
+    if any(p.as_posix().casefold() == "evals.json" and entries[p] != b"d" for p in private):
+        private.update(p for p in entries if p.parts[0].casefold() in {"files", "fixtures"})
+    if skill.path.parent.name == "skills":
+        from .author_source import discover, read_dataset_bytes
+
+        for path in discover(skill):
+            if not path.is_relative_to(skill.path):
+                keys.add(hashlib.sha256(read_dataset_bytes(path)).digest())
+    private.update(p for p, sig in entries.items() if sig != b"d" and sig[1:] in keys)
+    if Path("SKILL.md") in private:
+        raise ValueError("Skill manifest duplicates a private evaluation")
+    return private
+
+
+def copy_skill(
+    skill: Skill, destination: Path, *, private_sha256: frozenset[str] = frozenset()
+) -> None:
+    """Verify the full source and the exact projection visible to the enabled arm."""
     if destination.resolve().is_relative_to(skill.path):
         raise ValueError("destination cannot be inside the source skill")
-    if skill.path.is_symlink() or _load(skill.path) != skill:
+    if skill.path.is_symlink() or skill.path.is_junction():
         raise ValueError(f"skill changed since scan: {skill.path}")
+    entries = dict(_entries(skill.path))
+    if _digest(entries.items()) != skill.sha256 or _metadata(skill.path / "SKILL.md") != (
+        skill.name,
+        skill.description,
+    ):
+        raise ValueError(f"skill changed since scan: {skill.path}")
+    private = _private_files(skill, entries, private_sha256)
+    expected = _digest((p, sig) for p, sig in entries.items() if p not in private)
+
+    def ignore(folder: str, names: list[str]) -> set[str]:
+        relative = Path(folder).relative_to(skill.path)
+        return {name for name in names if relative / name in private}
+
     destination.mkdir(parents=True)
     try:
-        shutil.copytree(skill.path, destination, symlinks=True, dirs_exist_ok=True)
-        if _digest(destination) != skill.sha256:
+        shutil.copytree(skill.path, destination, symlinks=True, dirs_exist_ok=True, ignore=ignore)
+        if _digest(_entries(destination)) != expected or (private and _load(skill.path) != skill):
             raise ValueError(f"skill changed during copy: {skill.path}")
     except BaseException:
         shutil.rmtree(destination)

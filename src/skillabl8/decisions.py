@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from .advice import Assessment
+from .advice import OVERLAP_NOTE, Assessment
 from .agent import Arm
 from .analysis import Verdict
 from .engine import Purpose
@@ -26,6 +26,7 @@ class Metrics(BaseModel):
 
 
 class Decision(BaseModel):
+    generator_overlap: bool = False
     action: Action
     reason: str
     effect: Verdict
@@ -75,6 +76,7 @@ def decide(
     targets = result.decision_targets or result.targets
     reads = result.decision_reads or result.target_reads
     return Decision(
+        generator_overlap=result.generator_overlap,
         action=action,
         reason=reason,
         effect=targets.verdict,
@@ -100,6 +102,8 @@ def compare_upgrade(
     reason = after.reason
     if not complete:
         reason = "Incomplete comparison. Inspect each model and repeat missing trials."
+    elif before.generator_overlap or after.generator_overlap:
+        reason = OVERLAP_NOTE
     elif after.action == "keep":
         action = "keep"
         reason = (

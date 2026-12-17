@@ -11,6 +11,11 @@ from .evidence import TaskEvidence
 from .suite import Suite
 
 type Recommendation = Literal["keep", "optimize", "disable", "insufficient_evidence"]
+GROUP_NOTE = "Repeated scenario families. Use the family-level effect for decisions."
+OVERLAP_NOTE = (
+    "The same model helped generate these cases and was evaluated. "
+    "Use an independently generated holdout before deciding."
+)
 
 
 class Reads(BaseModel):
@@ -20,6 +25,7 @@ class Reads(BaseModel):
 
 
 class Assessment(BaseModel):
+    generator_overlap: bool = False
     recommendation: Recommendation
     reason: str
     reads: Reads
@@ -94,16 +100,21 @@ def assess(
     finalized: bool,
     synthetic: bool,
     evidence: TaskEvidence | None,
+    model: str = "",
 ) -> Assessment:
     # Split by the planned task role, never by the agent's decision to read.
     # An enabled arm contributes to read counts only when both arms completed.
     target_ids = {t.id for t in suite.tasks if t.kind == "target"}
     warning = evidence.warning if evidence else None
+    generation = suite.generation
+    grouped = generation is not None and generation.grouped
+    overlap = bool(generation and generation.overlaps(model))
     if not finalized:
         warning = "Run was not finalized."
     target_pairs = [p for p in pairs if p.task_id in target_ids]
-    target = analyze(target_pairs, withhold=warning)
-    off_task = [p for p in pairs if p.task_id not in target_ids]
+    target = analyze(target_pairs, withhold=warning or (GROUP_NOTE if grouped else None))
+    control_ids = {t.id for t in suite.tasks if t.kind == "control"}
+    off_task = [p for p in pairs if p.task_id in control_ids]
     controls = (
         analyze(
             off_task,
@@ -118,14 +129,22 @@ def assess(
     decision_targets = None
     if evidence and evidence.duplicates:
         decision_targets = analyze([])
-    elif replayed:
+    elif replayed or grouped:
+        # Variants share one family vote, independent of how many variants we test.
+        eligible = [p for p in target_pairs if p.task_id not in replayed]
+        if generation and grouped:
+            eligible = [
+                p.model_copy(update={"task_id": generation.families[p.task_id], "repeat": i})
+                for i, p in enumerate(eligible)
+            ]
         decision_targets = analyze(
-            [p for p in target_pairs if p.task_id not in replayed],
+            eligible,
             withhold=warning
             if not finalized or (evidence and not evidence.provenance_checked)
             else None,
         )
-    by_task = {t.id: Counter[str]() for t in suite.tasks}
+    by_task = {t.id: Counter[str]() for t in suite.tasks if t.kind in ("target", "control")}
+    enabled = [t for t in enabled if t.task_id in by_task]
     by_pair = {}
     for row in enabled:
         by_task[row.task_id][row.skill_read] += 1
@@ -153,8 +172,9 @@ def assess(
     )
     weak_checks = any(t.expect.evaluators == ["contains"] for t in suite.tasks)
     basis = decision_targets or target
+    eligible_ids = target_ids - replayed if basis.tasks else set()
     decision_reads = (
-        Reads(**Counter(row.skill_read for row in enabled if row.task_id in basis.per_task))
+        Reads(**Counter(row.skill_read for row in enabled if row.task_id in eligible_ids))
         if decision_targets is not None
         else None
     )
@@ -189,15 +209,31 @@ def assess(
                     f"Excluded {len(replayed)} example replays. "
                     f"Based on {basis.tasks} new targets. {reason}"
                 )
+    if grouped and (
+        (decision == "keep" and target.task_losses) or (decision == "disable" and target.task_wins)
+    ):
+        decision, reason = (
+            "insufficient_evidence",
+            "Individual variants disagree. Check the affected cases.",
+        )
+    if overlap and not synthetic:
+        decision, reason = "insufficient_evidence", OVERLAP_NOTE
+    if suite.author and not target_ids:
+        decision = "insufficient_evidence"
+        reason = "Author cases are descriptive only. Add independent targets and controls before deciding."
+    if suite.benchmark and not target_ids:
+        decision = "insufficient_evidence"
+        reason = "Blind reviews are descriptive only. No independently scored targets."
     # Ties can only defer installation on fully checked, independent tasks.
     can_defer = bool(
         finalized
         and not synthetic
+        and not overlap
         and evidence
         and not warning
         and not weak_checks
         and not target.incomplete_pairs
-        and target.tasks >= 6
+        and basis.tasks >= 6
         and target.ties == target.complete_pairs
         and target_reads.verified == target.complete_pairs
         and controls
@@ -207,6 +243,7 @@ def assess(
         and not controls.task_wins
     )
     return Assessment(
+        generator_overlap=overlap,
         recommendation=decision,
         reason=reason,
         reads=reads,
@@ -214,7 +251,7 @@ def assess(
         decision_reads=decision_reads,
         control_reads=control_reads,
         reads_by_task={key: Reads(**value) for key, value in by_task.items()},
-        evaluators={t.id: t.expect.evaluators for t in suite.tasks},
+        evaluators={t.id: t.expect.evaluators for t in suite.tasks if t.id in by_task},
         targets=target,
         decision_targets=decision_targets,
         can_defer=can_defer,

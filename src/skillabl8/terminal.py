@@ -15,12 +15,17 @@ from rich.text import Text
 from .advice import Assessment
 from .agent import Arm
 from .analysis import Summary
-from .audit import AuditReport
+from .audit import AuditReport, Finding
+from .author import AuthorInfo, AuthorResult, frozen_info
+from .benchmarks import BENCHMARKS, BenchmarkInfo, benchmark_info, suggest
+from .capabilities import classify
 from .charts import BAD, GOOD, MUTED, WARN, axis, cost_change, distribution, diverging, extent, pp
 from .decisions import Decision, Metrics, Upgrade
 from .engine import Experiment, Trial
+from .judge import JudgeSummary
 from .skills import Skill
 from .store import Report, RunInfo
+from .suite import Generation
 
 type Part = str | tuple[str, str] | Text
 ACCENT = "bold cyan"
@@ -40,6 +45,10 @@ def _count(n: int, unit: str) -> str:
 
 def _date(entry: RunInfo) -> str:
     return entry.created[:16].replace("T", " ") + " UTC"
+
+
+def _review_only(source: str, benchmark: BenchmarkInfo | None) -> bool:
+    return source == "author" or (benchmark is not None and not benchmark.automatic)
 
 
 def _metric(value: float | None, suffix: str = "") -> str:
@@ -108,7 +117,7 @@ class Terminal:
             self.line((label, MUTED))
             self.line(*value, literal=True)
             return
-        self.line((f"{label:<11}", MUTED), *value, literal=literal)
+        self.line((f"{label + ' ':<11}", MUTED), *value, literal=literal)
 
     def path(self, path: Path) -> str:
         if self.console.is_terminal:
@@ -117,7 +126,12 @@ class Terminal:
                 return str(Path("~") / path.relative_to(home))
         return str(path)
 
-    def scan(self, skills: list[Skill], warnings: list[str]) -> None:
+    def scan(
+        self,
+        skills: list[Skill],
+        warnings: list[str],
+        authors: dict[Path, AuthorInfo] | None = None,
+    ) -> None:
         names = Counter(skill.name for skill in skills)
         duplicates = sum(n > 1 for n in names.values())
         status = Text(_count(len(skills), "skill"), style=ACCENT)
@@ -150,10 +164,29 @@ class Terminal:
                     self.line("  ", (path, MUTED), literal=True)
                 else:
                     self.line(row, "  ", (path, MUTED), literal=True)
+                tags = classify(skill)
+                self.capabilities(tags, suggest(tags))
+                if authors and skill.path in authors:
+                    self.author_cases(authors[skill.path])
         if warnings:
             errors = Terminal(stderr=True)
             for warning in warnings:
                 errors.line(("! Skipped  ", WARN), warning, literal=True)
+
+    def capabilities(self, tags: list[str], suggestions: list[str]) -> None:
+        if tags:
+            self.line(("Capabilities  ", MUTED), ", ".join(tags))
+        ready = [slug for slug in suggestions if BENCHMARKS[slug].available]
+        if len(ready) > 1 and ready == suggestions:
+            self.field("Suggested", ", ".join(ready), DOT, ("--benchmark auto", ACCENT))
+        elif ready:
+            flags = " ".join(f"--benchmark {slug}" for slug in ready)
+            self.field("Suggested", (flags, ACCENT))
+        for slug in suggestions:
+            pack = BENCHMARKS[slug]
+            if not pack.available:
+                self.field("Briefs", (f"{slug} · {pack.evaluator} scoring unavailable", WARN))
+                self.field("Preview", f"skillabl8 benchmarks --show {slug}", literal=True)
 
     def history(self, entries: list[RunInfo]) -> None:
         self.header("History", Text(_count(len(entries), "run"), style=ACCENT))
@@ -175,10 +208,283 @@ class Terminal:
         self.rule()
         self.line(("Inspect  ", MUTED), "skillabl8 report <run-id> --details")
 
+    def generation(self, stats: dict) -> None:
+        self.header("Generate", Text(stats["mode"].upper(), style=ACCENT))
+        self.field(
+            "Skill",
+            (stats["skill"], "bold"),
+            DOT,
+            stats["profile"],
+            DOT,
+            stats["skill_sha256"][:12],
+        )
+        self.field(
+            "Cases",
+            _count(stats["targets"], "target"),
+            DOT,
+            "2 controls",
+            DOT,
+            f"{stats['families']} scenario families",
+        )
+        self.field("Generator", stats["generator_model"] or "local", DOT, f"seed {stats['seed']}")
+        if stats.get("resolved_model"):
+            self.field("Returned", stats["resolved_model"])
+        self.field("Answers", stats["oracle"])
+        if stats["mode"] == "plan":
+            self.line(("No model called. ", WARN), "Add --run and -o FILE for one paid request.")
+            return
+        if stats["checked_inputs"]:
+            self.field(
+                "Checked",
+                f"{stats['checked_inputs']} inputs",
+                DOT,
+                f"{stats['faulty_outputs']} incorrect outputs",
+            )
+        self.field("SHA-256", stats["suite_sha256"], literal=True)
+        if stats["output"]:
+            self.field("Saved", self.path(Path(stats["output"])), literal=True)
+            self.line(("Next  ", MUTED), "Review the cases, then reuse this file with --suite.")
+        else:
+            self.line(
+                ("Preview  ", MUTED), f"Use --seed {stats['seed']} -o FILE to freeze these cases."
+            )
+
+    def provenance(self, gen: Generation | None, models: list[str]) -> None:
+        if not gen:
+            return
+        self.field(
+            "Generator", gen.generator_model or "local", DOT, f"seed {gen.seed}", DOT, gen.oracle
+        )
+        if gen.resolved_model and gen.resolved_model != gen.generator_model:
+            self.field("Returned", gen.resolved_model)
+        self.field("Scenarios", f"{gen.family_count} families", DOT, "one vote per family")
+        for model in models:
+            if gen.overlaps(model):
+                self.field(
+                    "Bias risk", ("Same model for generation and evaluation", WARN), DOT, model
+                )
+                self.line(("Review only. ", WARN), "Retest with independent cases before deciding.")
+
+    def judge_summary(self, result: JudgeSummary) -> None:
+        name = result.model
+        if result.resolved_model and result.resolved_model != name:
+            name += f" → {result.resolved_model}"
+        self.field("LLM Judge", (name, "bold"), DOT, result.status, DOT, f"{result.pairs} pairs")
+        if result.visual_pairs:
+            self.field(
+                "Visual",
+                _count(result.visual_pairs, "visual pair"),
+                DOT,
+                result.renderer or "local headless Chromium",
+            )
+        if result.overlaps:
+            self.field(
+                "Bias risk",
+                ("Same model for judging and evaluation", WARN),
+                DOT,
+                ", ".join(result.overlaps),
+            )
+        if result.generator_overlap:
+            self.field("Bias risk", ("Same model for judging and author case generation", WARN))
+        elif result.generator_overlap is None:
+            self.field("Origin", ("Some case generators are unknown.", MUTED))
+        self.field(
+            "Requests",
+            f"{result.calls} attempted",
+            DOT,
+            f"{result.planned_calls} planned",
+            DOT,
+            f"{result.reused_calls} reused",
+            DOT,
+            f"limit {result.max_calls}",
+        )
+        if result.status == "plan":
+            if result.planned_calls > result.max_calls:
+                self.line(("Over budget. Increase --max-calls explicitly before running.", WARN))
+            self.line(("Preview only. ", ACCENT), "Two calls per pair with reversed answer order.")
+            if result.visual_pairs == result.pairs:
+                self.line(
+                    "OpenAI receives prompts, input files, criteria, render diagnostics and rendered PNG screenshots."
+                )
+            elif result.visual_pairs:
+                self.line(
+                    "OpenAI receives prompts, input files, criteria, text answers, render diagnostics and rendered PNG screenshots."
+                )
+            else:
+                self.line("OpenAI receives prompts, input files, criteria and both answers.")
+            self.line(("Charges may apply. ", WARN), "Use --run -o FILE with CODEX_API_KEY.")
+            return
+        self.field(
+            "Judgments",
+            f"{result.scored_pairs} scored",
+            DOT,
+            f"{result.pending_pairs} pending",
+            DOT,
+            f"{result.uncertain_pairs} uncertain",
+            DOT,
+            f"{result.disagreements} conflicts",
+        )
+        if result.error:
+            self.field(
+                "Stopped", (result.error, WARN), DOT, "Use --resume FILE with the same judge."
+            )
+        self.line(("Judge results never count toward a decision.", MUTED))
+
+    def author_cases(
+        self,
+        info: AuthorInfo | None,
+        results: dict[str, AuthorResult] | None = None,
+        *,
+        overlaps: list[str] | None = None,
+        details: bool = False,
+    ) -> None:
+        if not info:
+            return
+        self.field(
+            "Author",
+            f"{info.automatic} automatic",
+            DOT,
+            f"{info.manual} open-ended",
+            DOT,
+            ", ".join(info.sources) or "unavailable",
+        )
+        if info.skipped:
+            self.line((f"{info.skipped} invalid or duplicate author entries skipped.", WARN))
+        if not info.selected:
+            if info.count:
+                self.line(("Not selected  ", MUTED), "Use --author-evals to include these cases.")
+            return
+        self.field(
+            "Origin",
+            f"generator declared for {info.generators_known}/{info.count}",
+            DOT,
+            f"{info.tune} tune",
+            DOT,
+            f"{info.holdout} holdout",
+        )
+        self.line(("Author results never count toward a decision.", MUTED))
+        if not results:
+            if overlaps:
+                self.field(
+                    "Bias risk",
+                    ("Same model for author cases and evaluation", WARN),
+                    DOT,
+                    ", ".join(overlaps),
+                )
+            return
+        for model, result in results.items():
+            self.field("Author", (model, "bold"))
+            self.case_scores("Cases", result, details=details)
+            if result.generator_overlap:
+                self.line(("Same model for author cases and evaluation. Review for bias.", WARN))
+
+    def case_scores(self, label: str, result: AuthorResult, *, details: bool) -> None:
+        scores = result.scored
+        if not (scores.complete_pairs or result.pending_pairs or result.incomplete_pairs):
+            self.field(label, (f"No {label.lower()} in this pack.", MUTED))
+            return
+        self.field(
+            label,
+            f"{scores.complete_pairs} scored",
+            DOT,
+            f"{result.pending_pairs} pending",
+            DOT,
+            f"{result.incomplete_pairs} incomplete",
+        )
+        if scores.complete_pairs:
+            sources = [
+                (scores.complete_pairs - result.reviewed_pairs - result.judged_pairs, "automatic"),
+                (result.reviewed_pairs, "human"),
+                (result.judged_pairs, "LLM"),
+            ]
+            self.field(
+                "Pass rate",
+                f"{scores.baseline_rate:.1%} → {scores.enabled_rate:.1%}",
+                DOT,
+                pp(scores.delta),
+                DOT,
+                " + ".join(f"{n} {source}" for n, source in sources if n),
+            )
+            if details:
+                self.tasks(scores)
+
+    def benchmark(self, info: BenchmarkInfo | None) -> None:
+        if not info:
+            return
+        self.field(
+            "Benchmark",
+            (", ".join(info.packs), "bold"),
+            DOT,
+            f"v{info.version}",
+            DOT,
+            info.checksum[:12],
+        )
+        qualitative = (
+            f"{info.qualitative} qualitative ({info.visual} visual)"
+            if info.visual
+            else f"{info.qualitative} qualitative"
+        )
+        self.field(
+            "Scoring",
+            f"{info.automatic} automatic",
+            DOT,
+            qualitative,
+            DOT,
+            ", ".join(info.evaluators),
+        )
+        if info.qualitative:
+            self.line(("Qualitative scores never count toward a decision.", MUTED))
+
+    def cases(self, entry: Finding | Report, *, details: bool) -> None:
+        pending = False
+        self.benchmark(entry.benchmark)
+        for model, packs in entry.benchmark_results.items():
+            for slug, result in packs.items():
+                self.field("Pack", (slug, ACCENT), DOT, (model, "bold"))
+                # Automatic tasks already appear in the independent task matrix.
+                for label, group, reads in (
+                    ("Targets", result.targets, result.target_reads),
+                    ("Controls", result.controls, result.control_reads),
+                ):
+                    reviewed = group.reviewed_pairs or group.judged_pairs
+                    self.case_scores(label, group, details=details and bool(reviewed))
+                    if reviewed or group.pending_pairs:
+                        self.field(
+                            "Process reads",
+                            f"{reads.verified} verified",
+                            DOT,
+                            f"{reads.not_observed} not observed",
+                            DOT,
+                            f"{reads.unknown} unknown",
+                            DOT,
+                            "enabled arm",
+                        )
+                if result.targets.pending_pairs or result.controls.pending_pairs:
+                    pending = True
+        self.author_cases(
+            entry.author_evals,
+            entry.author_results,
+            overlaps=entry.author_generator_overlaps if isinstance(entry, Finding) else None,
+            details=details,
+        )
+        run_id = entry.run_id if isinstance(entry, Finding) else entry.id
+        pending = pending or any(r.pending_pairs for r in entry.author_results.values())
+        if run_id and entry.status == "complete" and pending:
+            self.field(
+                "Blind review", f"skillabl8 report {run_id} --review-out review.json", literal=True
+            )
+            self.field("Preview", f"skillabl8 judge {run_id} -m MODEL", literal=True)
+
     def preflight(self, plan: Experiment) -> None:
         self.header("Preflight", Text("✓ Passed", style=GOOD))
         self.field("Agent", plan.agent_version)
         self.field("Models", (", ".join(plan.models), ACCENT))
+        self.provenance(plan.suite.generation, plan.models)
+        self.benchmark(benchmark_info(plan.suite))
+        if author := plan.suite.author:
+            self.author_cases(
+                frozen_info(plan.suite), overlaps=[m for m in plan.models if author.overlaps(m)]
+            )
         self.field("Baseline", ("✓ ", GOOD), "No skills")
         self.field("Enabled", ("✓ ", GOOD), (plan.skill.name, "bold"), (" only", MUTED))
         if plan.task_evidence and plan.task_evidence.warning:
@@ -230,12 +536,19 @@ class Terminal:
         self.field("Why", upgrade.reason)
 
     def advice(
-        self, result: Assessment, *, details: bool = False, decision: Decision | None = None
+        self,
+        result: Assessment,
+        *,
+        details: bool = False,
+        decision: Decision | None = None,
+        generation: Generation | None = None,
     ) -> None:
+        grouped = generation is not None and generation.grouped
         if decision is None:
             label = result.recommendation.replace("_", " ").upper()
             color = {"keep": GOOD, "disable": BAD}.get(result.recommendation, WARN)
-            self.field("Advice", (label, color), DOT, f"targets {pp(result.targets.delta)}")
+            basis = result.decision_targets or result.targets
+            self.field("Advice", (label, color), DOT, f"targets {pp(basis.delta)}")
         elif result.recommendation == "optimize" or (details and decision.action == "remove"):
             self.field("Evidence", (result.recommendation.upper(), WARN))
         target = result.targets
@@ -245,13 +558,13 @@ class Terminal:
                 "Eligible",
                 pp(new.delta),
                 DOT,
-                _count(new.tasks, "target"),
+                f"{new.tasks} families" if grouped else _count(new.tasks, "target"),
                 DOT,
                 f"p={new.p_value:.4g}" if new.p_value is not None else "p=—",
             )
         self.field(
             "Targets",
-            target.verdict,
+            "descriptive" if grouped else target.verdict,
             DOT,
             f"{target.task_wins}W / {target.task_losses}L / {target.task_ties}T",
             DOT,
@@ -299,7 +612,7 @@ class Terminal:
     def audit(self, report: AuditReport, *, details: bool) -> None:
         plan = "GitHub plan" if any(item.candidate_ref for item in report.skills) else "Local plan"
         title = {"plan": plan, "dry_run": "Preflight", "run": "Results"}[report.mode]
-        ready = sum(bool(item.targets) for item in report.skills)
+        ready = sum(item.testable for item in report.skills)
         section = {"try": "Try before installing", "upgrade": "Model upgrade"}.get(
             report.purpose, "Audit"
         )
@@ -335,13 +648,15 @@ class Terminal:
         short = not details and len(report.skills) - ready > 5
         if short:
             groups = Counter(
-                (item.status, item.reason) for item in report.skills if not item.targets
+                (item.status, item.reason)
+                for item in report.skills
+                if not item.testable and not item.author_evals
             )
             for (status, reason), count in groups.most_common():
                 self.line((f"{count} {status.replace('_', ' ')}  ", WARN), reason)
             self.line(("Use --details to list each skipped skill.", MUTED))
         for item in report.skills:
-            if short and not item.targets:
+            if short and not item.testable and not item.author_evals:
                 continue
             self.rule()
             self.split(
@@ -349,7 +664,7 @@ class Terminal:
                 Text(
                     item.status.replace("_", " "),
                     style=GOOD
-                    if item.targets and item.status not in ("incomplete", "not_run")
+                    if item.testable and item.status not in ("incomplete", "not_run")
                     else WARN,
                 ),
             )
@@ -359,9 +674,23 @@ class Terminal:
                 self.field("SHA-256", item.skill_sha256, literal=True)
             if duplicates[item.name] > 1 and item.path is not None:
                 self.field("Directory", self.path(item.path), literal=True)
-            if item.upgrade:
+            self.capabilities(
+                item.capabilities,
+                [
+                    s
+                    for s in item.suggested_benchmarks
+                    if not item.benchmark or not BENCHMARKS[s].available
+                ],
+            )
+            self.provenance(item.generation, report.models)
+            self.cases(item, details=details)
+            review_only = _review_only(item.source, item.benchmark)
+            if item.upgrade and not review_only:
                 self.upgrade(item.upgrade)
             for model, decision in item.decisions.items():
+                if review_only:
+                    self.field("Model", model, DOT, ("REVIEW", WARN))
+                    continue
                 self.decision(model, decision)
             if item.targets:
                 self.field(
@@ -372,14 +701,21 @@ class Terminal:
                     DOT,
                     _count(item.controls, "control"),
                     DOT,
-                    ", ".join(item.evaluators),
+                    ", ".join(item.benchmark.evaluators if item.benchmark else item.evaluators),
                 )
             if details or item.status != "complete" or item.source != "manual":
                 self.line((item.reason, MUTED))
             for model, result in item.assessments.items():
+                if review_only:
+                    continue
                 if len(item.assessments) > 1:
                     self.field("Evidence", (model, "bold"))
-                self.advice(result, details=details, decision=item.decisions.get(model))
+                self.advice(
+                    result,
+                    details=details,
+                    decision=item.decisions.get(model),
+                    generation=item.generation,
+                )
             if item.run_id:
                 self.field("Run", item.run_id, literal=True)
         self.rule()
@@ -398,16 +734,16 @@ class Terminal:
                     self.line("Review tasks with ", ("--save-suite suite.json", ACCENT))
                 if ready:
                     self.line(
-                        "After review, add ",
+                        "After review, rerun with ",
                         ("--suite <file> --sha256 <hash> -m <model> --run", ACCENT),
                     )
                 elif report.skills[0].status == "needs_suite":
                     self.line("Supply target and control tasks with ", ("--suite <file>", ACCENT))
             elif not report.skills:
                 self.line("Try ", ("skillabl8 audit <directory>", ACCENT))
-            elif not report.saved_plan:
+            elif not report.saved_plan and ready:
                 self.line("Review tasks with ", ("--save-plan plan.json", ACCENT))
-            else:
+            elif ready:
                 models = "--from <old> --to <new>" if report.purpose == "upgrade" else "-m <model>"
                 self.line("After review, use ", (f"--plan <file> {models} --run", ACCENT))
         if report.warnings:
@@ -424,9 +760,14 @@ class Terminal:
                 ("✓ complete" if complete else "! incomplete", GOOD if complete else WARN),
             ),
         )
-        subtitle = Text.assemble(
-            (report.skill, "bold"), DOT, _count(next(iter(report.summaries.values())).tasks, "task")
-        )
+        review_only = _review_only(report.suite_source, report.benchmark)
+        if report.benchmark:
+            task_count = report.benchmark.automatic + report.benchmark.qualitative
+        else:
+            task_count = 0 if review_only else next(iter(report.summaries.values())).tasks
+        if report.author_evals:
+            task_count += report.author_evals.count
+        subtitle = Text.assemble((report.skill, "bold"), DOT, _count(task_count, "task"))
         if report.agent != "demo":
             subtitle.append_text(Text.assemble(DOT, report.agent))
         self.split(subtitle, Text(_date(report), style=MUTED))
@@ -434,18 +775,33 @@ class Terminal:
             self.line(("DEMO  ", WARN), "Synthetic data. No model called.")
         elif report.suite_source != "manual":
             self.field("Suite", report.suite_source, DOT, report.suite_sha256[:12])
+        self.provenance(report.generation, report.models)
+        if report.judge:
+            self.judge_summary(report.judge)
+        self.cases(report, details=details)
         if report.candidate_ref:
             self.field("Source", report.candidate_ref, literal=True)
-        if report.upgrade:
+        if report.upgrade and not review_only:
             self.upgrade(report.upgrade)
         for model, decision in report.decisions.items():
+            if review_only:
+                self.field("Model", model, DOT, ("REVIEW", WARN))
+                continue
             self.decision(model, decision)
-        if report.decisions:
+        if report.benchmark and report.benchmark.qualitative and not review_only:
+            self.rule()
+            self.line(("Automatic tasks", "bold"), DOT, ("including controls", MUTED))
+        elif report.author_evals and not review_only:
+            self.rule()
+            self.line(("Independent suite", "bold"), DOT, ("including controls", MUTED))
+        elif report.decisions and not review_only:
             self.rule()
             self.line(("All tasks", "bold"), DOT, ("including controls", MUTED))
-        if len(report.summaries) > 1:
+        if len(report.summaries) > 1 and not review_only:
             self.comparison(report.summaries)
         for model, summary in report.summaries.items():
+            if review_only:
+                continue
             self.console.print()
             icon, color = VERDICTS[summary.verdict]
             self.split(
@@ -459,7 +815,10 @@ class Terminal:
                 self.tasks(summary)
             if report.agent != "demo" and model in report.assessments:
                 self.advice(
-                    report.assessments[model], details=details, decision=report.decisions.get(model)
+                    report.assessments[model],
+                    details=details,
+                    decision=report.decisions.get(model),
+                    generation=report.generation,
                 )
         self.rule()
         if report.agent != "demo":
@@ -655,7 +1014,13 @@ class Terminal:
             status, style = (
                 ("ERROR", BAD)
                 if trial.error
-                else (("PASS", GOOD) if trial.passed else ("FAIL", WARN))
+                else (
+                    ("REVIEW", WARN)
+                    if trial.passed is None
+                    else ("PASS", GOOD)
+                    if trial.passed
+                    else ("FAIL", WARN)
+                )
             )
             label = f"{trial.model}  {trial.task_id} #{trial.repeat}  {trial.arm}"
             if live:

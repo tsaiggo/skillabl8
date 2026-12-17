@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import secrets
+import shlex
 import sqlite3
 import subprocess
 from collections.abc import Iterator
@@ -27,7 +29,11 @@ from .audit import (
     save_suite,
     summarize,
 )
+from .author import frozen_info, inspect_author
+from .author_review import visual_review_path
+from .benchmarks import benchmark_info, catalog, describe, suggest, validate_benchmark
 from .candidates import candidate_skill
+from .capabilities import classify
 from .codex import Codex
 from .demo import EXAMPLE, Demo, comparison
 from .engine import Experiment, Trial, execute, preflight
@@ -108,6 +114,14 @@ DataDir = Annotated[
     Path, typer.Option("--data-dir", metavar="DIR", envvar="SKILLABL8_HOME", help="Run storage.")
 ]
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
+BenchmarkOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--benchmark",
+        metavar="PACK",
+        help="Use shared tasks. Repeat for multiple packs or use auto alone.",
+    ),
+]
 HtmlPath = Annotated[
     Path | None,
     typer.Option("--html", metavar="FILE", help="Save a new interactive offline report."),
@@ -155,14 +169,66 @@ def scan_command(
     """List local skills, their package fingerprints and source paths."""
     with _errors():
         skills, warnings = scan(roots or default_roots())
+        authors = {s.path: info for s in skills if (info := inspect_author(s).info)}
         if as_json:
-            typer.echo(
-                json.dumps(
-                    {"skills": [s.model_dump(mode="json") for s in skills], "warnings": warnings}
-                )
-            )
+            rows = []
+            for s in skills:
+                row = s.model_dump(mode="json")
+                tags = classify(s)
+                row.update(capabilities=tags, suggested_benchmarks=suggest(tags))
+                if s.path in authors:
+                    row["author_evals"] = authors[s.path].model_dump()
+                rows.append(row)
+            typer.echo(json.dumps({"skills": rows, "warnings": warnings}))
             return
-        Terminal().scan(skills, warnings)
+        Terminal().scan(skills, warnings, authors)
+
+
+@app.command(
+    "benchmarks", cls=Command, short_help="Inspect shared tasks and available graders offline."
+)
+def benchmarks(
+    show: Annotated[
+        str | None,
+        typer.Option(
+            "--show", metavar="PACK", help="Show public prompts, answers and criteria for one pack."
+        ),
+    ] = None,
+    as_json: JsonFlag = False,
+) -> None:
+    """List shared benchmarks, capability labels and grading routes. No skill files are read."""
+    with _errors():
+        data = describe(show, show=True) if show is not None else catalog()
+        if as_json:
+            typer.echo(json.dumps(data, ensure_ascii=False))
+            return
+        view = Terminal()
+        view.header("Benchmarks")
+        for pack in [data] if show is not None else data["benchmarks"]:
+            state = "" if pack["available"] else " · preview only"
+            view.line(
+                (pack["id"], ACCENT),
+                f"  {pack['targets']} targets · {pack['controls']} control{'s' if pack['controls'] != 1 else ''} · ",
+                ", ".join(pack["evaluators"]),
+                (state, MUTED),
+            )
+            view.line(pack["description"])
+            if pack["requires"]:
+                view.field("Requires", ", ".join(pack["requires"]))
+            for row in pack.get("tasks", []):
+                view.line(("\n" + row["id"], ACCENT), " · ", row["kind"])
+                if vps := row.get("viewports"):
+                    view.field("Viewports", ", ".join(f"{v['width']}×{v['height']}" for v in vps))
+                view.line(row["prompt"], literal=True)
+                for criterion in row.get("criteria", []):
+                    view.line("  • ", criterion, literal=True)
+                if "expect" in row:
+                    view.field(
+                        "Checks", json.dumps(row["expect"], ensure_ascii=False), literal=True
+                    )
+            view.console.print()
+        if show is None:
+            view.line("Inspect a pack with ", ("skillabl8 benchmarks --show writing", ACCENT))
 
 
 def _display(
@@ -192,7 +258,7 @@ def _run(
     store = Store(data_dir)
     if store.root.is_relative_to(plan.skill.path):
         raise ValueError("Run storage must be outside the source skill")
-    asyncio.run(preflight(agent, plan.skill))
+    asyncio.run(preflight(agent, plan.skill, plan.suite))
     if dry_run:
         info = {
             "agent": agent.name,
@@ -208,6 +274,16 @@ def _run(
             "enabled": [plan.skill.name],
             "dry_run": True,
         }
+        if gen := plan.suite.generation:
+            info["generation"] = gen.model_dump(mode="json")
+            info["generator_overlaps"] = [m for m in plan.models if gen.overlaps(m)]
+        if shared := benchmark_info(plan.suite):
+            info["benchmark"] = shared.model_dump()
+        if (authors := frozen_info(plan.suite)) and plan.suite.author:
+            info["author_evals"] = authors.model_dump()
+            info["author_generator_overlaps"] = [
+                m for m in plan.models if plan.suite.author.overlaps(m)
+            ]
         if as_json:
             typer.echo(json.dumps(info))
         else:
@@ -237,6 +313,13 @@ Models = Annotated[
     typer.Option("--model", "-m", metavar="ID", help="Model to test. Repeat for more."),
 ]
 Run = Annotated[bool, typer.Option("--run", help="Allow paid trials on trusted inputs.")]
+AuthorEvals = Annotated[
+    bool,
+    typer.Option(
+        "--author-evals",
+        help="Select authors' evals.json cases. Combine with --suite to compare sources.",
+    ),
+]
 DryRun = Annotated[
     bool, typer.Option("--dry-run", help="Verify Codex isolation without inference.")
 ]
@@ -299,6 +382,80 @@ def _finish_audit(
 
 
 @app.command(
+    "generate", cls=Command, short_help="Build a frozen suite with locally checked answers."
+)
+def generate_command(
+    source: Annotated[
+        str,
+        typer.Argument(
+            metavar="SOURCE",
+            help="Skill name, directory, SKILL.md or github:owner/repo[/path][@ref].",
+        ),
+    ],
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            metavar="FILE",
+            help="Save a new private JSON suite outside the skill.",
+        ),
+    ] = None,
+    profile: Annotated[
+        str | None,
+        typer.Option(
+            "--profile",
+            metavar="ID",
+            help="Select one matching ability (csv, property, test_design, review or refactor).",
+        ),
+    ] = None,
+    cases: Annotated[
+        int | None, typer.Option(min=3, max=50, help="Total tasks including two controls.")
+    ] = None,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            min=0, max=2**31 - 1, help="Local variation seed. Defaults to a fresh random seed."
+        ),
+    ] = None,
+    generator: Annotated[
+        str | None, typer.Option(metavar="MODEL", help="Plan model-assisted scenarios.")
+    ] = None,
+    run: Annotated[
+        bool, typer.Option("--run", help="Allow one paid scenario request using CODEX_API_KEY.")
+    ] = False,
+    timeout: Annotated[
+        int, typer.Option(min=1, max=600, help="Generator request timeout in seconds.")
+    ] = 90,
+    as_json: JsonFlag = False,
+) -> None:
+    """Preview offline or freeze with -o. Model assistance requires --generator, --run and -o."""
+    from .generation import generate_suite
+
+    with _errors():
+        selection = (
+            candidate_skill(source)
+            if source.startswith("github:")
+            else nullcontext(resolve_skill(source, default_roots()))
+        )
+        with selection as skill:
+            summary = generate_suite(
+                skill,
+                profile=profile,
+                output=output,
+                cases=cases,
+                seed=secrets.randbelow(2**31) if seed is None else seed,
+                generator=generator,
+                run=run,
+                timeout=timeout,
+            )
+        if as_json:
+            typer.echo(json.dumps(summary))
+        else:
+            Terminal().generation(summary)
+
+
+@app.command(
     "try", cls=Command, short_help="Test a local or public GitHub skill before installing."
 )
 def try_skill(
@@ -309,6 +466,8 @@ def try_skill(
         ),
     ],
     model: Models = None,
+    author_evals: AuthorEvals = False,
+    benchmark: BenchmarkOption = None,
     suite: Annotated[
         Path | None,
         typer.Option(
@@ -346,7 +505,9 @@ def try_skill(
             if sha256 is not None and skill.sha256 != sha256.lower():
                 raise ValueError("Skill hash mismatch. Review the candidate again.")
             ref = source if source.startswith("github:") else None
-            candidate = prepare_try(skill, tasks, ref, suite_path=suite)
+            candidate = prepare_try(
+                skill, tasks, ref, suite_path=suite, author_evals=author_evals, benchmarks=benchmark
+            )
             report = summarize(
                 [candidate], [], models, runs, run=run, dry_run=dry_run, purpose="try"
             )
@@ -373,6 +534,17 @@ def audit(
     ] = None,
     plan: Annotated[
         Path | None, typer.Option("--plan", metavar="FILE", help="Reuse a reviewed JSON plan.")
+    ] = None,
+    author_evals: AuthorEvals = False,
+    benchmark: BenchmarkOption = None,
+    suite: Annotated[
+        Path | None,
+        typer.Option(
+            "--suite",
+            "-s",
+            metavar="FILE",
+            help="Use a reviewed suite for one explicit skill directory.",
+        ),
     ] = None,
     output: Annotated[
         Path | None,
@@ -414,7 +586,11 @@ def audit(
         _validate_mode(models, run, dry_run, output)
         if run and not (plan or roots):
             raise ValueError("--run requires explicit directories or --plan")
-        candidates, warnings = prepare(roots or default_roots(), plan)
+        if suite and not roots:
+            raise ValueError("--suite requires one explicit skill directory.")
+        candidates, warnings = prepare(
+            roots or default_roots(), plan, suite, author_evals=author_evals, benchmarks=benchmark
+        )
         report = summarize(
             candidates,
             warnings,
@@ -465,12 +641,20 @@ def evaluate(
     with _errors():
         tasks = load_suite(suite.expanduser())
         selected = resolve_skill(skill, default_roots())
+        validate_benchmark(selected, tasks)
         check_suite_location(selected, tasks, suite)
-        evidence = classify_tasks(selected, tasks)
+        evidence = classify_tasks(
+            selected, tasks, author_inputs=None if tasks.author else inspect_author(selected).tasks
+        )
         agent = Codex()
         plan = Experiment(
             skill=selected,
             suite=tasks,
+            suite_source=("mixed" if any(t.kind != "author" for t in tasks.tasks) else "author")
+            if tasks.author
+            else (
+                "generated" if tasks.generation else "benchmark" if tasks.benchmark else "manual"
+            ),
             task_evidence=evidence,
             agent=agent.name,
             agent_version=agent.version,
@@ -515,19 +699,115 @@ def demo(
         _run(agent, plan, data_dir, as_json, html=html)
 
 
+@app.command(cls=Command, short_help="Preview or run a blind LLM judge on open-ended cases.")
+def judge(
+    run_id: Annotated[str, typer.Argument(metavar="RUN_ID", help="Completed experiment.")],
+    model: Annotated[str, typer.Option("--model", "-m", help="OpenAI judge model ID.")],
+    run: Annotated[
+        bool, typer.Option("--run", help="Send private case data and answers to OpenAI. Paid.")
+    ] = False,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", metavar="FILE", help="New private judge file.")
+    ] = None,
+    resume: Annotated[
+        Path | None, typer.Option("--resume", metavar="FILE", help="Reuse a verified partial file.")
+    ] = None,
+    max_calls: Annotated[
+        int, typer.Option("--max-calls", min=1, help="Maximum requests for this invocation.")
+    ] = 100,
+    timeout: Annotated[
+        int, typer.Option("--timeout", min=1, max=600, help="Seconds per request.")
+    ] = 90,
+    data_dir: DataDir = DEFAULT_DIR,
+    as_json: JsonFlag = False,
+) -> None:
+    """Preview two calls per open-ended pair. Use --run -o FILE to authorize."""
+    with _errors():
+        batch = Store(data_dir).judge(run_id)
+        console = Terminal(stderr=True).console
+        live = run and not as_json and console.is_interactive
+        with console.status("Checking judge inputs") if live else nullcontext() as spinner:
+
+            def progress(i: int, n: int) -> None:
+                if spinner:
+                    spinner.update(f"LLM Judge · {model} · Request {i}/{n}")
+
+            result = batch.run(
+                model,
+                run=run,
+                output=output,
+                resume=resume,
+                max_calls=max_calls,
+                timeout=timeout,
+                progress=progress,
+            )
+        if as_json:
+            typer.echo(result.model_dump_json())
+        else:
+            view = Terminal()
+            view.header("Blind grading")
+            view.judge_summary(result)
+            if output:
+                view.field("Private", str(output), literal=True)
+                replay = ["skillabl8", "report", run_id, "--judge-in", str(output)]
+                if data_dir != DEFAULT_DIR:
+                    replay.extend(["--data-dir", str(data_dir)])
+                view.field("Replay", shlex.join(replay), literal=True)
+        if result.status == "partial":
+            raise typer.Exit(1)
+
+
 @app.command(cls=Command, short_help="Check the evidence and inspect results by task.")
 def report(
     run_id: Annotated[
         str | None, typer.Argument(metavar="RUN_ID", help="Defaults to the most recent run.")
     ] = None,
     details: Annotated[bool, typer.Option("--details", help="Show pass counts per task.")] = False,
+    review_out: Annotated[
+        Path | None,
+        typer.Option(
+            "--review-out",
+            metavar="FILE",
+            help="Write a private blind review sheet for open-ended cases.",
+        ),
+    ] = None,
+    review_in: Annotated[
+        Path | None,
+        typer.Option(
+            "--review-in",
+            metavar="FILE",
+            help="Apply a completed blind review to this report only.",
+        ),
+    ] = None,
+    judge_in: Annotated[
+        Path | None,
+        typer.Option("--judge-in", metavar="FILE", help="Replay private judge results offline."),
+    ] = None,
     html: HtmlPath = None,
     data_dir: DataDir = DEFAULT_DIR,
     as_json: JsonFlag = False,
 ) -> None:
     """Verify recorded evidence and recompute a saved report."""
     with _errors():
-        _display(Store(data_dir).report(run_id), as_json, details, html)
+        if review_out and html:
+            html_dest = html.expanduser().resolve()
+            if html_dest in (
+                review_out.expanduser().resolve(),
+                visual_review_path(review_out).expanduser().resolve(),
+            ):
+                raise ValueError("Use separate files for private review and HTML.")
+        result = Store(data_dir).report(
+            run_id, review_out=review_out, review_in=review_in, judge_in=judge_in
+        )
+        _display(result, as_json, details, html)
+        if review_out and not as_json:
+            view = Terminal()
+            view.field(
+                "Private", str(review_out), " · Fill A/B passed fields, then use --review-in FILE."
+            )
+            gallery = visual_review_path(review_out)
+            if result.benchmark and result.benchmark.visual and gallery.is_file():
+                view.field("Visual", str(gallery), literal=True)
 
 
 @app.command(cls=Command, short_help="Browse saved experiments and run IDs.")
