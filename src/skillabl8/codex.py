@@ -168,7 +168,7 @@ class Codex:
             "--model",
             model,
             "--sandbox",
-            "workspace-write" if task.expect.files else "read-only",
+            "workspace-write" if (task.expect.files or task.expect.command) else "read-only",
             "--color",
             "never",
             "-",

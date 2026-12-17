@@ -241,6 +241,9 @@ def assess(
     if suite.generation and suite.generation.oracle == "blind_rubric" and not target_ids:
         decision = "insufficient_evidence"
         reason = "Blind-rubric generated cases require human review or cross-family LLM judge before deciding."
+    if suite.external and suite.external.rubrics and not target_ids:
+        decision = "insufficient_evidence"
+        reason = "Imported qualitative cases require human review or cross-family LLM judge before deciding."
     # Ties can only defer installation on fully checked, independent tasks.
     can_defer = bool(
         finalized
@@ -314,12 +317,8 @@ def assess_blind(
     pending_pairs: int = 0,
     model: str = "",
 ) -> Assessment:
-    """Assess shared or universally synthesized blind-rubric suites."""
-    rubrics = (
-        suite.benchmark.rubrics
-        if suite.benchmark
-        else (suite.generation.rubrics if suite.generation else {})
-    )
+    """Assess shared, universally synthesized, or imported blind-rubric suites."""
+    rubrics = suite.all_rubrics
     generation = suite.generation
     grouped = generation is not None and generation.grouped
     overlap = bool(generation and model and generation.overlaps(model))

@@ -150,6 +150,35 @@ def _check_paths(files: dict[str, str]) -> None:
         raise ValueError("Overlapping task file names")
 
 
+class SandboxCheck(StrictModel):
+    """Opt-in Layer 2 test or build command executed in a sandbox after agent completion."""
+
+    run: Text
+    exit_code: int = Field(default=0, ge=0, le=255)
+    stdout_contains: list[Text] = Field(default_factory=list, max_length=16)
+    timeout: int = Field(default=60, ge=1, le=600)
+    image: Text | None = None
+    network: Literal["none"] = "none"
+    capture_html: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_paths(self) -> Self:
+        if self.capture_html is not None:
+            _check_paths({self.capture_html: ""})
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if not self.stdout_contains:
+            data.pop("stdout_contains", None)
+        if self.image is None:
+            data.pop("image", None)
+        if self.capture_html is None:
+            data.pop("capture_html", None)
+        return data
+
+
 class Expectations(StrictModel):
     manual: bool = False
     answer: Text | None = None
@@ -157,6 +186,7 @@ class Expectations(StrictModel):
     files: dict[str, str] = Field(default_factory=dict)
     json_equals: Annotated[JsonValue, AfterValidator(validate_json)] = None
     python_ast: Text | None = None
+    command: SandboxCheck | None = None
 
     @field_validator("python_ast")
     @classmethod
@@ -173,24 +203,31 @@ class Expectations(StrictModel):
             data.pop("json_equals", None)
         if self.python_ast is None:
             data.pop("python_ast", None)
+        if self.command is None:
+            data.pop("command", None)
         if not self.manual:
             data.pop("manual", None)
         return data
 
     @model_validator(mode="after")
     def validate_checks(self) -> Self:
-        if self.manual and select_evaluators(self):
+        if self.manual and (select_evaluators(self) or self.command is not None):
             raise ValueError("Manual review cannot be combined with automatic checks.")
         if not self.evaluators:
             raise ValueError(
-                "Provide answer, contains, files, json_equals or python_ast for every task"
+                "Provide answer, contains, files, json_equals, python_ast or command for every task"
             )
         _check_paths(self.files)
         return self
 
     @property
     def evaluators(self) -> list[str]:
-        return ["manual"] if self.manual else list(select_evaluators(self))
+        if self.manual:
+            return ["manual"]
+        names = list(select_evaluators(self))
+        if self.command is not None:
+            names.append("command")
+        return names
 
     def grade(self, answer: str, files: dict[str, str | None]) -> dict[str, bool]:
         if self.manual:
@@ -201,11 +238,19 @@ class Expectations(StrictModel):
         return checks
 
     def score(
-        self, answer: str, files: dict[str, str | None]
+        self,
+        answer: str,
+        files: dict[str, str | None],
+        *,
+        sandbox_passed: bool | None = None,
     ) -> tuple[dict[str, bool], bool | None]:
         if self.manual:
             return {}, None
         checks = self.grade(answer, files)
+        if self.command is not None:
+            if sandbox_passed is None:
+                return checks, None
+            checks["command"] = sandbox_passed
         return checks, all(checks.values())
 
 
@@ -222,7 +267,9 @@ class Task(StrictModel):
             raise ValueError("Manual cases require a frozen rubric.")
         if self.kind == "qualitative" and not self.expect.manual:
             raise ValueError("Qualitative cases require blind review.")
-        if self.kind == "author" and (self.expect.files or self.expect.contains):
+        if self.kind == "author" and (
+            self.expect.files or self.expect.contains or self.expect.command is not None
+        ):
             raise ValueError("Author cases require an exact answer or manual review.")
         _check_paths(self.files)
         return self
@@ -323,12 +370,59 @@ class BenchmarkManifest(StrictModel):
             raise ValueError("Frozen suite or benchmark provenance changed.")
 
 
+class ExternalManifest(StrictModel):
+    """Frozen provenance for an imported third-party benchmark (SkillsBench, Tessl, JSONL)."""
+
+    version: Literal[1] = 1
+    format: Literal["skillsbench", "tessl", "jsonl"]
+    source_name: Text
+    source_sha256: Fingerprint
+    rubrics: dict[Identifier, BenchmarkRubric] = Field(default_factory=dict)
+    skipped: int = Field(default=0, ge=0)
+    checksum: Fingerprint
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if not self.rubrics:
+            data.pop("rubrics", None)
+        return data
+
+    def signature(self, tasks: list[Task]) -> str:
+        obj = {
+            "external": self.model_dump(exclude={"checksum"}),
+            "tasks": [t.model_dump() for t in tasks if t.kind != "author"],
+        }
+        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+    def validate_tasks(self, tasks: list[Task]) -> None:
+        non_author = [t for t in tasks if t.kind != "author"]
+        qual_ids = {t.id for t in non_author if t.kind == "qualitative"}
+        if (
+            not non_author
+            or set(self.rubrics) != qual_ids
+            or self.signature(tasks) != self.checksum
+        ):
+            raise ValueError("Frozen suite or external provenance changed.")
+
+
 class Suite(StrictModel):
     version: int = Field(ge=1, le=1)
     tasks: list[Task] = Field(min_length=1)
     generation: Generation | None = None
     author: AuthorManifest | None = None
     benchmark: BenchmarkManifest | None = None
+    external: ExternalManifest | None = None
+
+    @property
+    def all_rubrics(self) -> dict[str, BenchmarkRubric]:
+        if self.benchmark:
+            return dict(self.benchmark.rubrics)
+        if self.generation and self.generation.rubrics:
+            return dict(self.generation.rubrics)
+        if self.external and self.external.rubrics:
+            return dict(self.external.rubrics)
+        return {}
 
     @model_serializer(mode="wrap")
     def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -339,6 +433,8 @@ class Suite(StrictModel):
             data.pop("author", None)
         if self.benchmark is None:
             data.pop("benchmark", None)
+        if self.external is None:
+            data.pop("external", None)
         return data
 
     @model_validator(mode="after")
@@ -353,10 +449,12 @@ class Suite(StrictModel):
                 raise ValueError("Duplicate task input. Use --runs for repeats.")
             seen.add(case)
         gen = self.generation
+        if sum(x is not None for x in (self.benchmark, gen, self.external)) > 1:
+            raise ValueError("Use one source for independent tasks.")
         if self.benchmark:
-            if gen:
-                raise ValueError("Use one source for independent tasks.")
             self.benchmark.validate_tasks(self.tasks)
+        elif self.external:
+            self.external.validate_tasks(self.tasks)
         elif any(re.match(r"^abl8b-[a-z_]+-.+", t.id) for t in self.tasks):
             raise ValueError("Benchmark tasks require their original provenance.")
         elif any(t.kind == "qualitative" for t in self.tasks) and not (

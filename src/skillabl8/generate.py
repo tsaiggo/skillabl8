@@ -301,11 +301,7 @@ def replayed_targets(skill: Skill, suite: Suite) -> list[str]:
             key(block) in inputs for block in task.prompt.split("\n\n")
         )
 
-    rubrics = (
-        suite.benchmark.rubrics
-        if suite.benchmark
-        else (suite.generation.rubrics if suite.generation else {})
-    )
+    rubrics = suite.all_rubrics
     return [
         task.id
         for task in suite.tasks

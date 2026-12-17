@@ -7,6 +7,7 @@ import secrets
 import shlex
 import sqlite3
 import subprocess
+import webbrowser
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from importlib.metadata import version
@@ -48,11 +49,14 @@ from .demo import EXAMPLE, Demo, comparison
 from .engine import Experiment, Trial, TrialKey, execute, preflight
 from .evidence import classify_tasks
 from .export import export_compare_html, export_html
+from .importers import import_suite
 from .isolation import check_suite_location
+from .sandbox import SandboxMode, sandbox_status
 from .skills import default_roots, resolve_skill, scan
 from .store import Report, Store
 from .suite import load_suite
 from .terminal import ACCENT, MUTED, Terminal
+from .workbench import build_snapshot, create_workbench_server, export_workbench_html
 
 
 def _help(command: TyperGroup | TyperCommand, ctx) -> None:
@@ -305,11 +309,12 @@ def _run(
     retries: int = 0,
     max_tokens: int | None = None,
     existing: dict[TrialKey, Trial] | None = None,
+    sandbox: SandboxMode = "off",
 ) -> None:
     store = Store(data_dir)
     if store.root.is_relative_to(plan.skill.path):
         raise ValueError("Run storage must be outside the source skill")
-    asyncio.run(preflight(agent, plan.skill, plan.suite))
+    asyncio.run(preflight(agent, plan.skill, plan.suite, sandbox=sandbox))
     if dry_run:
         info = {
             "agent": agent.name,
@@ -361,6 +366,7 @@ def _run(
                     retries=retries,
                     max_tokens=max_tokens,
                     existing=existing,
+                    sandbox=sandbox,
                 )
             )
         except ExceptionGroup as exc:
@@ -414,6 +420,23 @@ AllowExternalOption = Annotated[
         help="Opt in to run a skill with detected external/tool dependencies on a reviewed suite.",
     ),
 ]
+SandboxOption = Annotated[
+    str,
+    typer.Option(
+        "--sandbox",
+        metavar="MODE",
+        help="Layer 2 command sandbox: off (default), docker or local.",
+    ),
+]
+
+
+def _parse_sandbox(mode: str) -> SandboxMode:
+    clean = mode.strip().lower()
+    if clean not in ("off", "docker", "local"):
+        raise ValueError("Invalid --sandbox mode. Choose off, docker or local.")
+    return clean  # type: ignore[return-value]
+
+
 Run = Annotated[bool, typer.Option("--run", help="Allow paid trials on trusted inputs.")]
 AuthorEvals = Annotated[
     bool,
@@ -459,6 +482,7 @@ def _finish_audit(
     base_url: str | None = None,
     retries: int = 0,
     max_tokens: int | None = None,
+    sandbox: SandboxMode = "off",
 ) -> None:
     if report.mode != "plan" and report.trials_per_model:
         if report.mode == "run":
@@ -478,6 +502,7 @@ def _finish_audit(
                 trial_timeout=timeout,
                 retries=retries,
                 max_tokens=max_tokens,
+                sandbox=sandbox,
                 progress=None if as_json else Terminal(stderr=True).line,
             )
         )
@@ -686,6 +711,7 @@ def try_skill(
     provider: ProviderOption = None,
     base_url: BaseUrlOption = None,
     allow_external: AllowExternalOption = False,
+    sandbox: SandboxOption = "off",
     jobs: Jobs = 1,
     timeout: Timeout = 180,
     data_dir: DataDir = DEFAULT_DIR,
@@ -693,6 +719,7 @@ def try_skill(
 ) -> None:
     """Plan a trial without installation. GitHub sources download an archive. Only --run calls a model."""
     with _errors():
+        sb_mode = _parse_sandbox(sandbox)
         models = model or []
         _validate_mode(models, run, dry_run, output)
         tasks = load_suite(suite.expanduser()) if suite else None
@@ -728,6 +755,7 @@ def try_skill(
                 base_url=base_url,
                 retries=retries,
                 max_tokens=max_tokens,
+                sandbox=sb_mode,
             )
 
 
@@ -780,6 +808,7 @@ def audit(
     provider: ProviderOption = None,
     base_url: BaseUrlOption = None,
     allow_external: AllowExternalOption = False,
+    sandbox: SandboxOption = "off",
     jobs: Jobs = 1,
     timeout: Timeout = 180,
     data_dir: DataDir = DEFAULT_DIR,
@@ -787,6 +816,7 @@ def audit(
 ) -> None:
     """Plan a skill audit locally. Paid runs require --run and explicit directories or --plan."""
     with _errors():
+        sb_mode = _parse_sandbox(sandbox)
         if plan and roots:
             raise ValueError("Choose directories or --plan")
         models = model or []
@@ -833,6 +863,7 @@ def audit(
             base_url=base_url,
             retries=retries,
             max_tokens=max_tokens,
+            sandbox=sb_mode,
         )
 
 
@@ -865,6 +896,7 @@ def evaluate(
     provider: ProviderOption = None,
     base_url: BaseUrlOption = None,
     allow_external: AllowExternalOption = False,
+    sandbox: SandboxOption = "off",
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Verify isolation without calling a model.")
     ] = False,
@@ -873,6 +905,7 @@ def evaluate(
 ) -> None:
     """Run paired trials. Live runs use credentials and may incur charges."""
     with _errors():
+        sb_mode = _parse_sandbox(sandbox)
         existing: dict[TrialKey, Trial] | None = None
         if resume is not None:
             if skill is not None or suite is not None or model is not None:
@@ -917,6 +950,7 @@ def evaluate(
                 retries=retries,
                 max_tokens=max_tokens,
                 existing=existing,
+                sandbox=sb_mode,
             )
             return
         if skill is None or suite is None or not model:
@@ -937,7 +971,13 @@ def evaluate(
             suite_source=("mixed" if any(t.kind != "author" for t in tasks.tasks) else "author")
             if tasks.author
             else (
-                "generated" if tasks.generation else "benchmark" if tasks.benchmark else "manual"
+                "generated"
+                if tasks.generation
+                else "benchmark"
+                if tasks.benchmark
+                else "external"
+                if tasks.external
+                else "manual"
             ),
             task_evidence=evidence,
             agent=runner.name,
@@ -963,6 +1003,7 @@ def evaluate(
             dry_run,
             retries=retries,
             max_tokens=max_tokens,
+            sandbox=sb_mode,
         )
 
 
@@ -1025,6 +1066,7 @@ def compare_command(
     provider: ProviderOption = None,
     base_url: BaseUrlOption = None,
     allow_external: AllowExternalOption = False,
+    sandbox: SandboxOption = "off",
     jobs: Jobs = 1,
     timeout: Timeout = 180,
     html: HtmlPath = None,
@@ -1033,6 +1075,7 @@ def compare_command(
 ) -> None:
     """Compare v1 -> v2 on the same suite (live 3-arm shared baseline, or offline --from-run/--to-run)."""
     with _errors():
+        sb_mode = _parse_sandbox(sandbox)
         offline = from_run is not None or to_run is not None
         if offline:
             if not from_run or not to_run:
@@ -1119,7 +1162,9 @@ def compare_command(
 
             runner = _build_agent(agent, provider=provider, base_url=base_url, retries=retries)
             if dry_run:
-                asyncio.run(preflight_compare(runner, skill_v1, skill_v2, resolved_suite))
+                asyncio.run(
+                    preflight_compare(runner, skill_v1, skill_v2, resolved_suite, sandbox=sb_mode)
+                )
                 info = {
                     "mode": "dry_run",
                     "agent": runner.name,
@@ -1170,7 +1215,9 @@ def compare_command(
                 allow_external=allow_external,
             )
             store = Store(data_dir)
-            asyncio.run(preflight_compare(runner, skill_v1, skill_v2, resolved_suite))
+            asyncio.run(
+                preflight_compare(runner, skill_v1, skill_v2, resolved_suite, sandbox=sb_mode)
+            )
             asyncio.run(
                 execute_compare(
                     runner,
@@ -1179,6 +1226,7 @@ def compare_command(
                     store,
                     retries=retries,
                     max_tokens=max_tokens,
+                    sandbox=sb_mode,
                     progress=None if as_json else Terminal(stderr=True).line,
                 )
             )
@@ -1354,6 +1402,169 @@ def report(
             )
             if has_visual and gallery.is_file():
                 view.field("Visual", str(gallery), literal=True)
+
+
+@app.command(
+    "import", cls=Command, short_help="Import SkillsBench, Tessl or JSONL datasets offline."
+)
+def import_command(
+    source: Annotated[
+        Path,
+        typer.Argument(metavar="SOURCE", help="Dataset file or directory to import."),
+    ],
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", metavar="FILE", help="Save frozen private JSON suite."),
+    ] = None,
+    fmt: Annotated[
+        str,
+        typer.Option(
+            "--format", "-f", metavar="FMT", help="Format: auto, skillsbench, tessl or jsonl."
+        ),
+    ] = "auto",
+    name: Annotated[
+        str | None,
+        typer.Option("--name", metavar="LABEL", help="Optional public dataset label."),
+    ] = None,
+    modality: Annotated[
+        str,
+        typer.Option(
+            "--modality", metavar="MODE", help="Default qualitative modality: auto, text or visual."
+        ),
+    ] = "auto",
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, max=100, metavar="N", help="Maximum tasks to import."),
+    ] = None,
+    as_json: JsonFlag = False,
+) -> None:
+    """Convert third-party skill eval datasets into cryptographically frozen SkillAbl8 suites."""
+    with _errors():
+        if fmt not in ("auto", "skillsbench", "tessl", "jsonl"):
+            raise ValueError("Invalid --format. Choose auto, skillsbench, tessl or jsonl.")
+        if modality not in ("auto", "text", "visual"):
+            raise ValueError("Invalid --modality. Choose auto, text or visual.")
+        _, summary = import_suite(
+            source,
+            fmt=fmt,  # type: ignore[arg-type]
+            name=name,
+            modality=modality,  # type: ignore[arg-type]
+            limit=limit,
+            output=output,
+        )
+        if as_json:
+            typer.echo(json.dumps(summary, ensure_ascii=False))
+            return
+        view = Terminal()
+        view.header("Import", Text(summary["mode"].upper(), style=ACCENT))
+        view.field("Dataset", (summary["source_name"], "bold"), "  ·  ", summary["format"])
+        view.field(
+            "Tasks",
+            f"{summary['tasks']} total ({summary['targets']} targets, {summary['controls']} controls)",
+        )
+        view.field("Evaluators", ", ".join(summary["evaluators"]))
+        if summary["skipped"]:
+            view.field("Skipped", str(summary["skipped"]))
+        view.field("SHA-256", summary["suite_sha256"], literal=True)
+        if summary["output"]:
+            view.field("Saved", view.path(Path(summary["output"])), literal=True)
+        else:
+            view.line(("Preview only. ", MUTED), "Add -o FILE to freeze this dataset as a suite.")
+
+
+@app.command("sandbox", cls=Command, short_help="Check Layer 2 Docker and local sandbox readiness.")
+def sandbox_command(as_json: JsonFlag = False) -> None:
+    """Inspect whether hardened Docker and local isolated sandboxes are available."""
+    with _errors():
+        info = sandbox_status()
+        if as_json:
+            typer.echo(json.dumps(info))
+            return
+        view = Terminal()
+        view.header("Sandbox")
+        docker_text = (
+            f"ready (v{info['docker_version']})"
+            if info["docker_available"]
+            else ("installed, daemon stopped" if info["docker_installed"] else "not installed")
+        )
+        view.field("Docker", docker_text)
+        view.field("Local", "ready (sanitized env, temp workspace)")
+        view.field("Default", str(info["default_image"]))
+        view.line(
+            ("Usage  ", MUTED),
+            "Pass --sandbox docker (recommended) or --sandbox local to eval / audit / compare.",
+        )
+
+
+@app.command(
+    "ui", cls=Command, short_help="Launch local Web workbench or export static Skill × Model site."
+)
+def ui_command(
+    export: Annotated[
+        Path | None,
+        typer.Option(
+            "--export",
+            "-o",
+            metavar="FILE",
+            help="Export a standalone privacy-safe static HTML matrix site without starting a server.",
+        ),
+    ] = None,
+    host: Annotated[
+        str,
+        typer.Option("--host", metavar="ADDR", help="Loopback bind host (127.0.0.1 or localhost)."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", min=0, max=65535, metavar="PORT", help="Port for local server."),
+    ] = 8765,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", min=1, max=1000, metavar="N", help="Maximum runs to aggregate."),
+    ] = 200,
+    no_open: Annotated[
+        bool,
+        typer.Option("--no-open", help="Do not automatically open the browser tab."),
+    ] = False,
+    data_dir: DataDir = DEFAULT_DIR,
+    as_json: JsonFlag = False,
+) -> None:
+    """Open the local Web evaluation workbench (127.0.0.1) or export a static leaderboard HTML."""
+    with _errors():
+        store = Store(data_dir)
+        if export is not None:
+            dest = export_workbench_html(store, export, limit=limit)
+            snap = build_snapshot(store, limit=limit, include_environment=False)
+            payload = {"mode": "exported", "output": str(dest), "kpis": snap["kpis"]}
+            if as_json:
+                typer.echo(json.dumps(payload))
+            else:
+                view = Terminal()
+                view.header("Workbench", Text("EXPORTED", style=ACCENT))
+                kpis = snap["kpis"]
+                assert isinstance(kpis, dict)
+                view.field(
+                    "Matrix",
+                    f"{kpis['skills_count']} skills × {kpis['models_count']} models ({kpis['total_runs']} runs)",
+                )
+                view.field("HTML", (view.path(dest), ACCENT), literal=True)
+            return
+
+        server = create_workbench_server(store, host=host, port=port)
+        actual_port = server.server_address[1]
+        url = f"http://{host}:{actual_port}"
+        view = Terminal()
+        view.header("Workbench", Text("LIVE", style=ACCENT))
+        view.field("URL", (url, ACCENT), literal=True)
+        view.field("Data", view.path(store.root), literal=True)
+        view.line(("Press Ctrl+C to stop. ", MUTED), "Bound to loopback only.")
+        if not no_open:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
 
 
 @app.command(cls=Command, short_help="Browse saved experiments and run IDs.")

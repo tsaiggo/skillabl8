@@ -23,6 +23,7 @@ from pydantic import (
 from . import providers
 from .agent import Agent, Arm, Completion, SkillRead, SkillReadEvidence
 from .evidence import TaskEvidence
+from .sandbox import SandboxMode, SandboxResult, require_sandbox, run_sandbox_check
 from .skills import Skill, copy_skill
 from .suite import StrictModel, Suite, Task
 
@@ -97,8 +98,16 @@ class Trial(StrictModel):
     answer: str | None = None
     files: dict[str, str | None] = Field(default_factory=dict)
     checks: dict[str, bool] = Field(default_factory=dict)
+    sandbox: SandboxResult | None = None
     passed: bool | None = None
     error: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        data = handler(self)
+        if self.sandbox is None:
+            data.pop("sandbox", None)
+        return data
 
 
 @contextmanager
@@ -117,8 +126,11 @@ def _workspace(skill: Skill, arm: Arm, suite: Suite | None = None) -> Iterator[P
         yield base
 
 
-async def preflight(agent: Agent, skill: Skill, suite: Suite | None = None) -> None:
-    """Check both environments before starting any potentially billable work."""
+async def preflight(
+    agent: Agent, skill: Skill, suite: Suite | None = None, *, sandbox: SandboxMode = "off"
+) -> None:
+    """Check both environments (and opt-in Layer 2 sandbox readiness) before any billable work."""
+    require_sandbox(suite, sandbox)
     for arm in ARMS:
         with _workspace(skill, arm, suite) as base:
             async with asyncio.timeout(30):
@@ -134,6 +146,7 @@ async def _trial(
     arm: Arm,
     *,
     retries: int = 0,
+    sandbox: SandboxMode = "off",
 ) -> Trial:
     record = Trial(model=model, task_id=task.id, repeat=repeat, arm=arm)
     for attempt in range(retries + 1):
@@ -166,7 +179,17 @@ async def _trial(
                 record.input_tokens = result.input_tokens
                 record.output_tokens = result.output_tokens
                 record.files = task.collect(work)
-                record.checks, record.passed = task.expect.score(record.answer, record.files)
+                sandbox_passed: bool | None = None
+                if task.expect.command is not None:
+                    if sandbox == "off":
+                        raise ValueError("Sandbox execution requires --sandbox docker or local.")
+                    record.sandbox = await run_sandbox_check(
+                        work, task.expect.command, mode=sandbox
+                    )
+                    sandbox_passed = record.sandbox.passed
+                record.checks, record.passed = task.expect.score(
+                    record.answer, record.files, sandbox_passed=sandbox_passed
+                )
                 return record
         except (TimeoutError, providers.TransientProviderError) as error:
             record.error = str(error).strip() or type(error).__name__
@@ -189,12 +212,14 @@ async def execute(
     retries: int = 0,
     max_tokens: int | None = None,
     existing: dict[TrialKey, Trial] | None = None,
+    sandbox: SandboxMode = "off",
 ) -> None:
-    """Bound concurrent pairs. Supports resuming verified trials, transient retries, and token caps."""
+    """Bound concurrent pairs. Supports resuming verified trials, transient retries, token caps, and Layer 2 sandbox."""
     if retries < 0 or retries > 5:
         raise ValueError("Retries must be between 0 and 5.")
     if max_tokens is not None and max_tokens < 1:
         raise ValueError("Token budget (--max-tokens) must be at least 1.")
+    require_sandbox(plan.suite, sandbox)
     reused = existing or {}
     pairs = plan.pairs()
     rng = Random(plan.id)
@@ -228,7 +253,9 @@ async def execute(
                 if prior is not None and prior.error is None:
                     save(prior)
                     continue
-                trial = await _trial(agent, plan, model, task, repeat, arm, retries=retries)
+                trial = await _trial(
+                    agent, plan, model, task, repeat, arm, retries=retries, sandbox=sandbox
+                )
                 save(trial)
                 spent_tokens += (trial.input_tokens or 0) + (trial.output_tokens or 0)
                 if trial.error is not None:

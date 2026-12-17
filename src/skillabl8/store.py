@@ -229,7 +229,14 @@ class Store:
                 else:
                     if t.answer is None or t.visible != (t.arm == "enabled"):
                         raise ValueError("Trial is missing its response or visibility check")
-                    checks, passed = tasks[t.task_id].expect.score(t.answer, t.files)
+                    task_obj = tasks[t.task_id]
+                    if (task_obj.expect.command is not None) != (t.sandbox is not None):
+                        raise ValueError("Inconsistent sandbox check evidence")
+                    checks, passed = task_obj.expect.score(
+                        t.answer,
+                        t.files,
+                        sandbox_passed=t.sandbox.passed if t.sandbox is not None else None,
+                    )
                     if t.checks != checks or t.passed != passed:
                         raise ValueError("Saved checks disagree with the evidence")
                 actual[key] = t
@@ -286,7 +293,7 @@ class Store:
         gen_rubrics = (
             plan.suite.generation.rubrics
             if plan.suite.generation and plan.suite.generation.oracle == "blind_rubric"
-            else {}
+            else (plan.suite.external.rubrics if plan.suite.external else {})
         )
         has_automatic = any(t.kind in ("target", "control") for t in plan.suite.tasks)
         author_only = all(t.kind == "author" for t in plan.suite.tasks)

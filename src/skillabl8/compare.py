@@ -26,6 +26,7 @@ from .generate import generate
 from .isolation import check_suite_location
 from .judge import Judge
 from .policy import implicit_issue
+from .sandbox import SandboxMode, require_sandbox
 from .skills import Skill
 from .store import Report, Store
 from .suite import Suite
@@ -198,6 +199,8 @@ def prepare_compare_plans(
             if resolved_suite.generation
             else "benchmark"
             if resolved_suite.benchmark
+            else "external"
+            if resolved_suite.external
             else "manual"
         )
     )
@@ -231,10 +234,12 @@ def prepare_compare_plans(
     return p1, p2, warnings
 
 
-async def preflight_compare(agent: Agent, v1: Skill, v2: Skill, suite: Suite) -> None:
+async def preflight_compare(
+    agent: Agent, v1: Skill, v2: Skill, suite: Suite, *, sandbox: SandboxMode = "off"
+) -> None:
     """Verify isolation for baseline, v1, and v2 before any potentially billable execution."""
-    await preflight(agent, v1, suite)
-    await preflight(agent, v2, suite)
+    await preflight(agent, v1, suite, sandbox=sandbox)
+    await preflight(agent, v2, suite, sandbox=sandbox)
 
 
 async def execute_compare(
@@ -245,6 +250,7 @@ async def execute_compare(
     *,
     retries: int = 0,
     max_tokens: int | None = None,
+    sandbox: SandboxMode = "off",
     progress: Callable[[str], None] | None = None,
 ) -> None:
     """Run randomized 3-arm [baseline, v1, v2] triplets, sharing baseline trials across both runs."""
@@ -252,6 +258,7 @@ async def execute_compare(
         raise ValueError("Retries must be between 0 and 5.")
     if max_tokens is not None and max_tokens < 1:
         raise ValueError("Token budget (--max-tokens) must be at least 1.")
+    require_sandbox(v1_plan.suite, sandbox)
     if (
         v1_plan.suite.sha256 != v2_plan.suite.sha256
         or v1_plan.models != v2_plan.models
@@ -291,18 +298,39 @@ async def execute_compare(
                         break
                     if slot == "baseline":
                         trial = await _trial(
-                            agent, v1_plan, model, task, repeat, "baseline", retries=retries
+                            agent,
+                            v1_plan,
+                            model,
+                            task,
+                            repeat,
+                            "baseline",
+                            retries=retries,
+                            sandbox=sandbox,
                         )
                         save_v1(trial)
                         save_v2(trial)
                     elif slot == "v1":
                         trial = await _trial(
-                            agent, v1_plan, model, task, repeat, "enabled", retries=retries
+                            agent,
+                            v1_plan,
+                            model,
+                            task,
+                            repeat,
+                            "enabled",
+                            retries=retries,
+                            sandbox=sandbox,
                         )
                         save_v1(trial)
                     else:
                         trial = await _trial(
-                            agent, v2_plan, model, task, repeat, "enabled", retries=retries
+                            agent,
+                            v2_plan,
+                            model,
+                            task,
+                            repeat,
+                            "enabled",
+                            retries=retries,
+                            sandbox=sandbox,
                         )
                         save_v2(trial)
                     spent_tokens += (trial.input_tokens or 0) + (trial.output_tokens or 0)
@@ -337,11 +365,7 @@ def _read_rate(reads: Reads) -> float | None:
 
 def _task_roles(suite: Suite) -> dict[str, Literal["target", "control"]]:
     roles: dict[str, Literal["target", "control"]] = {}
-    rubrics = (
-        suite.benchmark.rubrics
-        if suite.benchmark
-        else (suite.generation.rubrics if suite.generation else {})
-    )
+    rubrics = suite.all_rubrics
     for task in suite.tasks:
         if task.kind in ("target", "control"):
             roles[task.id] = task.kind

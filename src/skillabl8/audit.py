@@ -29,6 +29,7 @@ from .evidence import TaskEvidence, classify_tasks
 from .generate import Generated, detect_dependencies, generate
 from .isolation import check_suite_location
 from .policy import implicit_issue
+from .sandbox import SandboxMode
 from .skills import Skill, resolve_skill, scan
 from .store import Store
 from .suite import Generation, StrictModel, Suite, load_suite
@@ -166,10 +167,12 @@ def _candidate(
         suite.validate_workspace()
         check_suite_location(skill, suite, suite_path)
         is_blind_generated = bool(suite.generation and suite.generation.oracle == "blind_rubric")
+        is_external = suite.external is not None
         if (
             not author_only
             and not suite.benchmark
             and not is_blind_generated
+            and not is_external
             and {t.kind for t in suite.tasks if t.kind != "author"}
             != {
                 "target",
@@ -179,6 +182,12 @@ def _candidate(
             raise ValueError(f"Audit requires target and control tasks for {skill.name}")
         if generated.suite is None or generated.suite.sha256 != suite.sha256:
             source, reason = "manual", "Using custom tasks and checks."
+        if suite.external:
+            source = "external"
+            reason = (
+                f"Imported {suite.external.format} dataset ({suite.external.source_name}). "
+                "Review task fit before running."
+            )
         if suite.generation:
             if is_blind_generated:
                 has_vis = any(r.modality == "visual" for r in suite.generation.rubrics.values())
@@ -227,11 +236,7 @@ def _candidate(
     else:
         status = "needs_suite"
     tasks = suite.tasks if suite else []
-    rubrics = (
-        suite.benchmark.rubrics
-        if suite and suite.benchmark
-        else (suite.generation.rubrics if suite and suite.generation else {})
-    )
+    rubrics = suite.all_rubrics if suite else {}
     eval_list = sorted({e for task in tasks for e in task.expect.evaluators})
     if any(r.modality == "visual" for r in rubrics.values()) and "visual" not in eval_list:
         eval_list = sorted([*eval_list, "visual"])
@@ -437,6 +442,7 @@ async def run_audit(
     trial_timeout: int,
     retries: int = 0,
     max_tokens: int | None = None,
+    sandbox: SandboxMode = "off",
     progress: Callable[[str], None] | None = None,
 ) -> None:
     _outside_skills(store.root, candidates)
@@ -444,7 +450,7 @@ async def run_audit(
     ready = [c for c in candidates if c.suite is not None]
     # Check the whole batch before making the first potentially billable call.
     for candidate in ready:
-        await preflight(agent, candidate.skill, candidate.suite)
+        await preflight(agent, candidate.skill, candidate.suite, sandbox=sandbox)
         candidate.finding.status = "preflight_passed" if report.mode == "dry_run" else "not_run"
     if report.mode != "run":
         return
@@ -469,7 +475,14 @@ async def run_audit(
             progress(f"{item.name} · {experiment.count} trials · {experiment.id}")
         with store.record(experiment) as save:
             try:
-                await execute(agent, experiment, save, retries=retries, max_tokens=max_tokens)
+                await execute(
+                    agent,
+                    experiment,
+                    save,
+                    retries=retries,
+                    max_tokens=max_tokens,
+                    sandbox=sandbox,
+                )
             except ExceptionGroup as exc:
                 raise RuntimeError(f"Run interrupted. Inspect run {experiment.id}") from exc
         result = store.report(experiment.id)

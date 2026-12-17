@@ -98,7 +98,7 @@ class EvaluatorSpec:
     """Only trusted local checks bind a callable. Other routes require separate review."""
 
     description: str
-    mode: Literal["local", "human", "model", "visual"]
+    mode: Literal["local", "human", "model", "visual", "sandbox"]
     available: bool = True
     bind: Callable[[Expectations], Evaluator | None] | None = None
 
@@ -142,6 +142,11 @@ EVALUATORS: Final[Mapping[str, EvaluatorSpec]] = MappingProxyType(
             "visual",
             available=True,
         ),
+        "command": EvaluatorSpec(
+            "Run a test or build command inside an opt-in Layer 2 sandbox (Docker or isolated local).",
+            "sandbox",
+            available=True,
+        ),
     }
 )
 
@@ -159,7 +164,10 @@ def select_evaluators(expect: Expectations) -> dict[str, Evaluator]:
 def available_routes(expect: Expectations) -> list[str]:
     """Describe local checks or the alternative opt-in routes for a pending pair."""
     if not expect.manual:
-        return list(select_evaluators(expect))
+        routes = list(select_evaluators(expect))
+        if expect.command is not None:
+            routes.append("command")
+        return routes
     return [
         name
         for name, spec in EVALUATORS.items()
