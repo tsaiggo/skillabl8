@@ -48,9 +48,10 @@ For a persistent installation, run `uv tool install skillabl8`. With uv's tool d
 ```sh
 uvx skillabl8 demo
 uvx skillabl8 demo --compare
+uv run skillabl8 demo --workbench --html workbench.html
 ```
 
-`demo` uses fixed responses for three tasks. `--compare` switches to [12 tasks](../src/skillabl8/example/comparison.yaml), three fictional models, and three pairs per task per model. That's 216 simulated trials. The demo runs offline once the dependencies are installed. Timing reflects the local simulation. Token counts in the comparison are synthetic.
+`demo` uses fixed responses for three tasks. `--compare` switches to [12 tasks](../src/skillabl8/example/comparison.yaml), three fictional models, and three pairs per task per model. That's 216 simulated trials. `--workbench` populates all six evaluation tracks (`knowledge`, `workflow`, `visual`, `prose`, `tooling`, `meta`) plus a `v1 → v2` comparison pair across three fictional models so you can inspect the full Skill × Model matrix offline with `skillabl8 ui` or `--html`. The demo runs offline once the dependencies are installed. Timing reflects the local simulation. Token counts in the comparison are synthetic.
 
 ## Skill discovery
 
@@ -100,7 +101,7 @@ uv run skillabl8 scan ./unslop --json
 uv run skillabl8 try ./unslop --benchmark auto --save-suite proposed.json
 ```
 
-In `scan --json`, `capabilities` lists labels inferred from the manifest. One skill may match writing, editing and humanizing. See `suggested_benchmarks` for matching packs. Automatic selection requires `--benchmark auto` and cannot be combined with named packs. If no suitable pack is available, inspect the reason. SkillAbl8 will not silently switch to the skill's examples.
+In `scan --json`, every skill includes a primary evaluation `track` (`knowledge`, `workflow`, `visual`, `prose`, `tooling`, or `meta`), all matching `tracks`, fine-grained `capabilities`, and `suggested_benchmarks`. Use `--track TRACK` on `scan` or `audit` to focus on one category (for example, `skillabl8 audit --track knowledge` to review fast-internalizing framework guidelines after a model upgrade). Automatic benchmark selection requires `--benchmark auto` and cannot be combined with named packs. If no suitable pack is available, inspect the reason. SkillAbl8 will not silently switch to the skill's examples.
 
 | Pack | What it tests | How to grade |
 | --- | --- | --- |
