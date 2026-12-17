@@ -18,6 +18,7 @@ from .analysis import Pair, Summary, analyze
 from .author import AuthorInfo, AuthorResult, frozen_info
 from .author_review import Key, freeze_review, read_review
 from .benchmarks import BenchmarkInfo, BenchmarkResult, benchmark_info
+from .capabilities import TrackId
 from .decisions import Decision, Metrics, Upgrade, compare_upgrade, decide
 from .engine import ARMS, Experiment, Purpose, Trial
 from .evidence import TaskEvidence
@@ -34,6 +35,7 @@ class RunInfo(BaseModel):
     skill_sha256: str
     suite_sha256: str
     suite_source: str = "manual"
+    track: TrackId | None = None
     purpose: Purpose = "eval"
     candidate_ref: str | None = None
     models: list[str]
@@ -49,6 +51,7 @@ class RunInfo(BaseModel):
             skill_sha256=plan.skill.sha256,
             suite_sha256=plan.suite.sha256,
             suite_source=plan.suite_source,
+            track=plan.track,
             purpose=plan.purpose,
             candidate_ref=plan.candidate_ref,
             models=plan.models,

@@ -36,7 +36,7 @@ from .author import frozen_info, inspect_author
 from .author_review import visual_review_path
 from .benchmarks import benchmark_info, catalog, describe, suggest, validate_benchmark
 from .candidates import candidate_skill
-from .capabilities import classify
+from .capabilities import TRACKS, TrackId, classify, classify_tracks
 from .codex import Codex
 from .compare import (
     compare_runs,
@@ -45,7 +45,7 @@ from .compare import (
     prepare_compare_plans,
     resolve_compare_suite,
 )
-from .demo import EXAMPLE, Demo, comparison
+from .demo import EXAMPLE, Demo, comparison, populate_workbench_demo
 from .engine import Experiment, Trial, TrialKey, execute, preflight
 from .evidence import classify_tasks
 from .export import export_compare_html, export_html
@@ -171,24 +171,55 @@ def _errors() -> Iterator[None]:
         raise typer.Exit(2) from exc
 
 
+TrackOption = Annotated[
+    str | None,
+    typer.Option(
+        "--track",
+        metavar="TRACK",
+        help="Filter by primary track: knowledge, workflow, visual, prose, tooling or meta.",
+    ),
+]
+
+
+def _parse_track(track: str | None) -> TrackId | None:
+    if track is None:
+        return None
+    clean = track.strip().lower()
+    if clean not in TRACKS:
+        raise ValueError(
+            "Invalid --track. Choose knowledge, workflow, visual, prose, tooling or meta."
+        )
+    return clean  # type: ignore[return-value]
+
+
 @app.command("scan", cls=Command, short_help="Find installed skills and duplicate names.")
 def scan_command(
     roots: Annotated[
         list[Path] | None,
         typer.Argument(metavar="DIR", help="Optional directories to search."),
     ] = None,
+    track: TrackOption = None,
     as_json: JsonFlag = False,
 ) -> None:
-    """List local skills, their package fingerprints and source paths."""
+    """List local skills, their tracks, package fingerprints and source paths."""
     with _errors():
+        selected_track = _parse_track(track)
         skills, warnings = scan(roots or default_roots())
+        if selected_track is not None:
+            skills = [s for s in skills if classify_tracks(s)[0] == selected_track]
         authors = {s.path: info for s in skills if (info := inspect_author(s).info)}
         if as_json:
             rows = []
             for s in skills:
                 row = s.model_dump(mode="json")
                 tags = classify(s)
-                row.update(capabilities=tags, suggested_benchmarks=suggest(tags))
+                primary_track, all_tracks = classify_tracks(s, capabilities=tags)
+                row.update(
+                    track=primary_track,
+                    tracks=all_tracks,
+                    capabilities=tags,
+                    suggested_benchmarks=suggest(tags),
+                )
                 if s.path in authors:
                     row["author_evals"] = authors[s.path].model_dump()
                 rows.append(row)
@@ -217,11 +248,19 @@ def benchmarks(
             return
         view = Terminal()
         view.header("Benchmarks")
+        if show is None and data.get("tracks"):
+            view.line(("Evaluation Tracks", "bold"))
+            for t in data["tracks"]:
+                view.line(
+                    (f"{t['id']:<10}", ACCENT),
+                    f" {t['title']}  ·  internalization: {t['internalization_risk']}",
+                )
+            view.console.print()
         for pack in [data] if show is not None else data["benchmarks"]:
             state = "" if pack["available"] else " · preview only"
             view.line(
                 (pack["id"], ACCENT),
-                f"  {pack['targets']} targets · {pack['controls']} control{'s' if pack['controls'] != 1 else ''} · ",
+                f"  [{pack['track']}] · {pack['targets']} targets · {pack['controls']} control{'s' if pack['controls'] != 1 else ''} · ",
                 ", ".join(pack["evaluators"]),
                 (state, MUTED),
             )
@@ -682,6 +721,7 @@ def try_skill(
     model: Models = None,
     author_evals: AuthorEvals = False,
     benchmark: BenchmarkOption = None,
+    track: TrackOption = None,
     suite: Annotated[
         Path | None,
         typer.Option(
@@ -771,6 +811,7 @@ def audit(
     ] = None,
     author_evals: AuthorEvals = False,
     benchmark: BenchmarkOption = None,
+    track: TrackOption = None,
     suite: Annotated[
         Path | None,
         typer.Option(
@@ -817,8 +858,11 @@ def audit(
     """Plan a skill audit locally. Paid runs require --run and explicit directories or --plan."""
     with _errors():
         sb_mode = _parse_sandbox(sandbox)
+        selected_track = _parse_track(track)
         if plan and roots:
             raise ValueError("Choose directories or --plan")
+        if selected_track is not None and (plan or suite):
+            raise ValueError("Use --track when scanning directories, not with --plan or --suite.")
         models = model or []
         upgrade = from_model is not None or to_model is not None
         if upgrade:
@@ -837,6 +881,7 @@ def audit(
             author_evals=author_evals,
             benchmarks=benchmark,
             allow_external=allow_external,
+            track=selected_track,
         )
         report = summarize(
             candidates,
@@ -967,6 +1012,7 @@ def evaluate(
         runner = _build_agent(agent, provider=provider, base_url=base_url, retries=retries)
         plan = Experiment(
             skill=selected,
+            track=classify_tracks(selected)[0],
             suite=tasks,
             suite_source=("mixed" if any(t.kind != "author" for t in tasks.tasks) else "author")
             if tasks.author
@@ -1250,10 +1296,46 @@ def demo(
     compare: Annotated[
         bool, typer.Option("--compare", help="Compare three simulated models.")
     ] = False,
+    workbench: Annotated[
+        bool,
+        typer.Option(
+            "--workbench",
+            help="Populate all 6 evaluation tracks plus a v1 -> v2 pair for the Web workbench.",
+        ),
+    ] = False,
     html: HtmlPath = None,
 ) -> None:
     """Exercise the full scoring and storage flow with offline synthetic responses."""
     with _errors():
+        if compare and workbench:
+            raise ValueError("Use --compare and --workbench separately.")
+        if workbench:
+            store = Store(data_dir)
+            created = populate_workbench_demo(store)
+            exported = export_workbench_html(store, html) if html is not None else None
+            payload = {
+                "agent": "demo",
+                "mode": "workbench",
+                "tracks": 6,
+                "runs": created,
+                "html": str(exported) if exported else None,
+            }
+            if as_json:
+                typer.echo(json.dumps(payload))
+            else:
+                view = Terminal()
+                view.header("Demo Workbench", Text("6 TRACKS", style=ACCENT))
+                view.field("Recorded", f"{len(created)} simulated runs across all 6 tracks")
+                if exported:
+                    view.field("HTML", (view.path(exported), ACCENT), literal=True)
+                view.line(
+                    ("Next  ", MUTED),
+                    "Run ",
+                    ("skillabl8 ui", ACCENT),
+                    " or ",
+                    ("skillabl8 ui --export site.html", ACCENT),
+                )
+            return
         if compare:
             simulated, experiment = comparison()
             _run(simulated, experiment, data_dir, as_json, html=html)
@@ -1261,6 +1343,7 @@ def demo(
         agent = Demo()
         plan = Experiment(
             skill=resolve_skill(str(EXAMPLE / "ticket-code"), []),
+            track="meta",
             suite=load_suite(EXAMPLE / "suite.yaml"),
             agent=agent.name,
             agent_version=agent.version,

@@ -7,7 +7,7 @@ from types import MappingProxyType
 from . import property_cases, qualitative
 from .advice import Reads
 from .author import AuthorResult
-from .capabilities import CAPABILITIES, classify
+from .capabilities import CAPABILITIES, TrackId, classify, track_catalog
 from .evaluators import EVALUATORS, available_routes
 from .generate import Generated, _control, _csv_suite, generate
 from .policy import implicit_issue
@@ -72,6 +72,7 @@ def _properties() -> Suite:
 class Benchmark:
     description: str
     factory: Callable[[], Suite | tuple[qualitative.Case, ...]]
+    track: TrackId
     requires: tuple[str, ...] = ()
     evaluator: str | None = None
     auto_requires: tuple[str, ...] = ()
@@ -85,31 +86,48 @@ class Benchmark:
 BENCHMARKS: Mapping[str, Benchmark] = MappingProxyType(
     {
         "csv": Benchmark(
-            "Convert headered CSV into JSON objects with string values.", lambda: _csv_suite(False)
+            "Convert headered CSV into JSON objects with string values.",
+            lambda: _csv_suite(False),
+            track="knowledge",
         ),
         "property": Benchmark(
-            "Choose regression properties over bounded input domains.", _properties
+            "Choose regression properties over bounded input domains.",
+            _properties,
+            track="workflow",
         ),
-        "test_design": Benchmark("Choose inputs that expose a known regression.", design_suite),
-        "review": Benchmark("Diagnose defects in short programs.", review_suite),
+        "test_design": Benchmark(
+            "Choose inputs that expose a known regression.",
+            design_suite,
+            track="workflow",
+        ),
+        "review": Benchmark(
+            "Diagnose defects in short programs.",
+            review_suite,
+            track="workflow",
+        ),
         "refactor": Benchmark(
-            "Apply a specified Python edit without unrelated changes.", refactor_suite
+            "Apply a specified Python edit without unrelated changes.",
+            refactor_suite,
+            track="workflow",
         ),
         "writing": Benchmark(
             "Edit prose for different audiences while preserving facts.",
             qualitative.writing,
+            track="prose",
             evaluator="manual",
             auto_requires=("editing",),
         ),
         "humanizing": Benchmark(
             "Remove formulaic prose without inventing details.",
             qualitative.humanizing,
-            ("writing",),
-            "manual",
+            track="prose",
+            requires=("writing",),
+            evaluator="manual",
         ),
         "frontend": Benchmark(
             "Review page screenshots at two viewport widths.",
             qualitative.frontend,
+            track="visual",
             evaluator="visual",
         ),
     }
@@ -261,6 +279,7 @@ def describe(slug: str, *, show: bool = False) -> dict:
     result: dict = dict(
         id=slug,
         version=1,
+        track=pack.track,
         description=pack.description,
         available=pack.available,
         requires=list(pack.requires),
@@ -278,6 +297,7 @@ def describe(slug: str, *, show: bool = False) -> dict:
 
 def catalog() -> dict:
     return {
+        "tracks": track_catalog(),
         "capabilities": {k: v.description for k, v in CAPABILITIES.items()},
         "benchmarks": [describe(slug) for slug in BENCHMARKS],
         "evaluators": {

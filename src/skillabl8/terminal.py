@@ -18,7 +18,7 @@ from .analysis import Summary
 from .audit import AuditReport, Finding
 from .author import AuthorInfo, AuthorResult, frozen_info
 from .benchmarks import BENCHMARKS, BenchmarkInfo, benchmark_info, suggest
-from .capabilities import classify
+from .capabilities import TRACKS, classify, classify_tracks
 from .charts import BAD, GOOD, MUTED, WARN, axis, cost_change, distribution, diverging, extent, pp
 from .compare import CompareReport
 from .decisions import Decision, Metrics, Upgrade
@@ -181,6 +181,12 @@ class Terminal:
                 else:
                     self.line(row, "  ", (path, MUTED), literal=True)
                 tags = classify(skill)
+                primary_track, _ = classify_tracks(skill, capabilities=tags)
+                self.line(
+                    ("Track         ", MUTED),
+                    (f"{primary_track} ", ACCENT),
+                    (f"({TRACKS[primary_track].title})", MUTED),
+                )
                 self.capabilities(tags, suggest(tags))
                 if authors and skill.path in authors:
                     self.author_cases(authors[skill.path])
@@ -246,6 +252,13 @@ class Terminal:
         if stats.get("resolved_model"):
             self.field("Returned", stats["resolved_model"])
         self.field("Answers", stats["oracle"])
+        if stats.get("track"):
+            self.field(
+                "Track",
+                (str(stats["track"]), ACCENT),
+                DOT,
+                ", ".join(stats.get("tracks") or [str(stats["track"])]),
+            )
         if stats.get("modality"):
             self.field(
                 "Modality",
