@@ -13,6 +13,9 @@ Each pair runs the same task twice on the same model. The **baseline** has no sk
 | `generate --generator MODEL --run -o FILE` (unreleased) | No | Yes, charges may apply | Private suite only |
 | `generate --universal` (unreleased) | No | Only with `--run` | Optional Stage 1 brief or frozen blind suite |
 | [`compare`](#compare-skill-versions) (unreleased) | Only for live `--dry-run`/`--run` | Only with `--run` | Two linked runs (`v1` & `v2`), optional HTML diff |
+| [`import`](#import-external-benchmarks) (unreleased) | No | No | Optional frozen private suite |
+| [`sandbox`](#layer-2-execution-sandbox) (unreleased) | No | No | No |
+| [`ui`](#web-evaluation-workbench) (unreleased) | No | No | Optional saved blind reviews or static HTML site |
 | [`try`](#try-before-installing) | No | No | Only an optional private suite. GitHub sources require a download |
 | `try --dry-run` | Yes | No | No |
 | `try --run` | Yes | Yes, charges may apply | One candidate run |
@@ -530,6 +533,52 @@ Live comparisons execute randomized `[baseline, v1, v2]` triplets so `baseline` 
 | `keep_v1` | `v2` regressed relative to `v1` or became harmful relative to baseline |
 | `retire_both` | Baseline already solves the tasks natively on both `v1` and `v2` with verified reads (likely internalized) |
 | `review` | Tied, mixed/underpowered signal, control regression, unverified read/trigger drop, generator/judge overlap, or incomplete runs |
+
+## Import external benchmarks
+
+**Unreleased.** Convert community skill evaluation datasets into cryptographically frozen SkillAbl8 suites (`external` manifest) without executing any embedded scripts:
+
+```sh
+# Preview offline (auto-detects skillsbench, tessl or jsonl)
+uv run skillabl8 import ./skillsbench-tasks
+
+# Freeze to a private suite outside skill directories
+uv run skillabl8 import ./tessl-evals/evals.json --format tessl --name tessl-fe -o imported.json
+uv run skillabl8 try ./my-skill --suite imported.json -m "$MODEL" --dry-run
+```
+
+Supported formats: `skillsbench` (task directories with `instruction.md`/`prompt.md`, optional `files/`/`environment/` fixtures and `task.toml`/`metadata.json`), `tessl` (`evals.json`/`tasks.yaml` with assertions/rubrics or exact checks), and `jsonl` (line-delimited JSON or JSON array). Duplicate prompts are deduplicated and tampering breaks the suite checksum.
+
+## Layer 2 execution sandbox
+
+**Unreleased.** For coding, TDD, or multi-file frontend skills that need real test runners or build commands, declare an opt-in `expect.command` check in a task suite:
+
+```yaml
+expect:
+  command:
+    run: "pytest -q"
+    exit_code: 0
+    stdout_contains: ["passed"]
+    timeout: 60
+    image: "python:3.13-slim"
+    capture_html: "dist/index.html" # optional built HTML capture for visual review
+```
+
+Command checks **never execute by default** (`--sandbox off`). Explicitly opt in with `--sandbox docker` (hardened container: `--network=none`, `--cap-drop=ALL`, `--read-only`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`) or `--sandbox local` (fresh workspace copy with secret env vars stripped and staged skills excluded). Check environment readiness with `uv run skillabl8 sandbox`. Offline `report` re-verifies recorded sandbox verdicts without re-running containers.
+
+## Web evaluation workbench
+
+**Unreleased.** Aggregate every verified experiment in `~/.skillabl8` into an interactive **Skill × Model Matrix**, `v1 → v2` diff comparator, and live Blind Review Studio:
+
+```sh
+# Launch loopback-only Web workbench (127.0.0.1:8765)
+uv run skillabl8 ui
+
+# Or export a standalone privacy-safe static HTML matrix/leaderboard site
+uv run skillabl8 ui --export leaderboard.html
+```
+
+The live server strictly binds to loopback (`127.0.0.1`/`localhost`) with strict CSP headers. Blind grades submitted in the Blind Review Studio are saved with mode `0600` (`workbench_review.json`) and immediately recompute calibrated matrix decisions. Static `--export` uses a strict public allowlist—never exporting raw prompts, answers, host environment details, or local file paths.
 
 ## Reports
 

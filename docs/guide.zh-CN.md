@@ -13,6 +13,9 @@
 | `generate --generator MODEL --run -o FILE`（开发版） | 否 | 是，可能收费 | 只保存私有题集 |
 | `generate --universal`（开发版） | 否 | 仅 `--run` 收费 | 可选保存 Stage 1 摘要或冻结盲评题集 |
 | [`compare`](#对比-skill-版本迭代)（开发版） | 仅实测 `--dry-run`/`--run` 需要 | 仅 `--run` 收费 | 保存关联的 `v1`/`v2` 实验，可选导出 HTML 对比 |
+| [`import`](#导入外部评测集)（开发版） | 否 | 否 | 可选保存冻结私有题集 |
+| [`sandbox`](#layer-2-隔离执行沙箱)（开发版） | 否 | 否 | 否 |
+| [`ui`](#本地-web-测评工作台)（开发版） | 否 | 否 | 可选保存盲评结果或导出静态 HTML 榜单 |
 | [`try`](#安装前试用) | 否 | 否 | 可单独保存私有题集。GitHub 来源需要联网下载 |
 | `try --dry-run` | 是 | 否 | 否 |
 | `try --run` | 是 | 是，可能收费 | 候选 Skill 一份 |
@@ -530,6 +533,52 @@ uv run skillabl8 compare --from-run "$RUN_V1" --to-run "$RUN_V2" --details --htm
 | `keep_v1` | `v2` 相对 `v1` 退步，或相对无 Skill 基线变为负收益 |
 | `retire_both` | `v1` 和 `v2` 均触发高基线内化退役条件，模型原生已胜任，两版均无需保留 |
 | `review` | 打平、样本不足、有改善也有退步、干扰题退步、触发读取率下降、出题/裁判同源重合或实验不完整 |
+
+## 导入外部评测集
+
+**开发版功能，尚未发布。** 将社区或团队已有的评测集离线转换为带防篡改校验和的 SkillAbl8 冻结题集（`external` 清单），导入过程绝不执行任何外部脚本：
+
+```sh
+# 离线预览（自动识别 skillsbench / tessl / jsonl）
+uv run skillabl8 import ./skillsbench-tasks
+
+# 冻结保存为 Skill 目录外的私有题集
+uv run skillabl8 import ./tessl-evals/evals.json --format tessl --name tessl-fe -o imported.json
+uv run skillabl8 try ./my-skill --suite imported.json -m "$MODEL" --dry-run
+```
+
+支持 `skillsbench`（含 `instruction.md`/`prompt.md`、`files/`/`environment/` 夹具与 `task.toml`/`metadata.json` 的任务目录）、`tessl`（`evals.json`/`tasks.yaml`）以及 `jsonl`（每行一条 JSON 或 JSON 数组）。导入器自动去重并拦截越界路径与软链接。
+
+## Layer 2 隔离执行沙箱
+
+**开发版功能，尚未发布。** 面向需要真实运行单元测试或前端构建命令的工程类 Skill，可在题集中声明 `expect.command`：
+
+```yaml
+expect:
+  command:
+    run: "pytest -q"
+    exit_code: 0
+    stdout_contains: ["passed"]
+    timeout: 60
+    image: "python:3.13-slim"
+    capture_html: "dist/index.html" # 可选：捕获构建后的单文件 HTML 供视觉复核
+```
+
+命令检查**默认关闭（`--sandbox off`）且绝不自动执行**。实测前需显式指定 `--sandbox docker`（断网加固容器：`--network=none`、`--cap-drop=ALL`、`--read-only`、`--memory=512m`、`--cpus=1`、`--pids-limit=128`）或 `--sandbox local`（剥离密钥环境变量与暂存 Skill 目录的独立临时副本）。运行 `uv run skillabl8 sandbox` 查看环境就绪状态。离线 `report` 可直接校验沙箱记录而无需重跑容器。
+
+## 本地 Web 测评工作台
+
+**开发版功能，尚未发布。** 将 `~/.skillabl8` 中全部已核验实验汇总为可交互的 **Skill × Model 测评矩阵**、`v1 → v2` 对比器和在线盲评工作台：
+
+```sh
+# 启动仅限本机回环访问的 Web 工作台（127.0.0.1:8765）
+uv run skillabl8 ui
+
+# 或一键导出隐私安全的独立静态 HTML 矩阵/榜单页（可直接离线打开或发布）
+uv run skillabl8 ui --export leaderboard.html
+```
+
+本地服务强制仅绑定 `127.0.0.1`/`localhost` 并启用严格 CSP。在盲评工作台提交的打分会以 `0600` 权限保存（`workbench_review.json`）并实时重算矩阵结论。静态 `--export` 严格采用公开字段白名单，绝不包含题面、原始回答、宿主机环境信息或本机绝对路径。
 
 ## 查看报告
 

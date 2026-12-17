@@ -82,6 +82,9 @@ uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan edi
 - **两阶段盲出题引擎（`generate --universal`）。** 支持为**任意 Skill**合成冻结的独立盲评题集（支持文本与视觉模态）：Stage 1 在本地剥离 `SKILL.md` 正文解法、规则清单和示例，生成可审阅/编辑的 `CapabilityBrief`（`--save-brief` / `--brief`）；Stage 2 仅依据该能力摘要盲合成目标题、干扰题与结果导向评分标准，通过反泄露校验后直接接入 `try`、`audit`、盲评表和跨家族 `judge`。
 - **Skill 迭代对比（`compare`）。** 面向 Skill 作者验证 `v1 → v2` 改动究竟是正向收益还是退步：支持单命令三臂共享基线实测（`skillabl8 compare ./v1 ./v2 --suite cases.json -m MODEL --run`，比跑两次基线节省 25% 费用并消除基线漂移）以及离线对比历史记录（`compare --from-run RUN_V1 --to-run RUN_V2 --html diff.html`），输出 `ship_v2`、`keep_v1`、`retire_both` 或 `review` 及逐题迁移、触发读取率与 Token/耗时变化。
 - **四态结论与「已内化冗余（`retire`）」。** 除 `install`/`keep`、`remove`、`review` 外，当模型基线通过率已 ≥85%、完整读取 Skill 且无增益时，明确给出 `retire`（附 `confidence` 与 `evidence_basis`），直指已被新模型内化的 Skill；公共主观/视觉题及盲合成题经人工盲评或无重合跨家族裁判完整评分后，也可产出带置信度标签的建议。
+- **外部评测集导入（`import`）。** 一键将 SkillsBench 目录、Tessl `evals.json`/`tasks.yaml` 或通用 JSONL 评测集导入为带校验和的 SkillAbl8 冻结题集（`skillabl8 import ./dataset -o suite.json`）。
+- **Layer 2 可选隔离沙箱（`--sandbox docker|local`）。** 支持通过声明式 `expect.command` 在断网加固的 Docker 容器（或脱敏环境变量的本机临时目录）中运行 `pytest`/`npm test` 与多文件前端构建产物（`capture_html`），离线查看报告时无需重跑容器；用 `skillabl8 sandbox` 查看环境就绪度。
+- **本地 Web 测评工作台与静态榜单导出（`ui`）。** 运行 `skillabl8 ui` 启动仅监听 `127.0.0.1` 的交互工作台，内置 **Skill × Model 矩阵**、实验详情、在线 `v1 → v2` 对比与交互式文本/视觉盲评台；也可用 `skillabl8 ui --export site.html` 一键导出隐私安全的独立静态评测榜单页。
 - **实测容错与显式依赖确认。** `eval --resume RUN_ID` 支持复用已完成配对断点续跑，`--retries N` 仅对 429/5xx/超时退避重试，`--max-tokens N` 控制 Token 上限，`--allow-external` 支持对带外部/工具声明的 Skill 显式确认后评测；视觉渲染同时支持 macOS/Linux 管道与 Windows 回环 CDP。
 
 [按能力选择和组合题库](docs/guide.zh-CN.md#公共基准题库)，查看哪些能自动判分、哪些走文本盲评，以及哪些通过本地隔离无头浏览器渲染 390 px / 1440 px 截图进行视觉盲评（`frontend`）。
