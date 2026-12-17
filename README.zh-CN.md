@@ -57,7 +57,7 @@ uvx skillabl8 report --html comparison.html
 
 ## 安装之前先试试
 
-`try` 接受本地目录、`SKILL.md`，也可以直接指定公开 GitHub 仓库里的某个 Skill。用 uv 生成计划下面的命令。
+`try` 接受本地目录、`SKILL.md`，也可以直接指定公开 GitHub 仓库里的某个 Skill。在任意目录都能试用下面的工单分流示例。
 
 ```sh
 uvx skillabl8 try github:tsaiggo/skillabl8/src/skillabl8/example/ticket-code --save-suite routing.json
@@ -66,6 +66,51 @@ uvx skillabl8 try github:tsaiggo/skillabl8/src/skillabl8/example/ticket-code --s
 这条命令会临时下载仓库压缩包并生成题集，不调用模型。工单示例会生成 **3 道分流题和 1 道干扰题**。干扰题也提到重复付款，但只要求提取编号。分流题的答案来自 Skill 自己，**即使回放全部答对，也只建议复查**。请在私有文件 `routing.json` 里补充工作中新遇到的案例，独立核对答案。题集及其副本都要放在 Skill 目录外。
 
 用 `--sha256` [锁定已检查的候选版本](docs/guide.zh-CN.md#安装前试用)，再用 `--suite routing.json` 复用题目。请只运行可信的 Skill 和题集。
+
+## 两个写作 Skill，能做同一套题吗？
+
+**开发版功能，尚未发布。** 在源码仓库根目录预览公共题库，再把示例路径换成两个本地 Skill。以下命令都不调用模型。
+
+```sh
+uv run skillabl8 benchmarks --show writing
+uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan editors.json
+```
+
+两个 Skill 各做相同的 6 道改写题和 2 道干扰题。改客服邮件时，能不能把「周五前告知进度」说清楚，**又不承诺周五修好**？要求照录原话时，能不能忍住不改？每个 Skill 分别与无 Skill 的基线对照。你可以亲自盲评，也可以请模型裁判。写作评分供你判断，自动建议仍是**复查**。
+
+[按能力选择和组合题库](docs/guide.zh-CN.md#公共基准题库)，查看哪些能自动判分、哪些走文本盲评，以及哪些通过本地隔离无头浏览器渲染 390 px / 1440 px 截图进行视觉盲评（`frontend`）。
+
+## 生成独立题集
+
+**开发版功能，尚未发布。** 在源码仓库根目录用 `uv run` 运行。请把 `./csv-helper` 换成本地将 CSV 转成 JSON、保留字符串的 Skill 目录。
+
+```sh
+uv run skillabl8 generate ./csv-helper --seed 42 -o cases.json
+uv run skillabl8 audit ./csv-helper --suite cases.json --save-plan audit.json
+```
+
+这两步都在本地完成，不调用模型。SkillAbl8 先用结构化记录确定答案，再生成两组都能看到的 CSV。冻结一次题集，就能用同一份题比较不同模型。如果选择模型辅助出题，恰好又测了这个模型，报告会保留它的分数，建议限定为**复查**。[查看适用范围、同类题计票和同模型限制](docs/guide.zh-CN.md#生成独立题集)。
+
+## 试试作者自带的题
+
+**开发版功能，尚未发布。** 在源码仓库根目录运行，把 `./my-skill` 换成带有 `evals.json` 的本地 Skill。
+
+```sh
+uv run skillabl8 scan ./my-skill --json
+uv run skillabl8 try ./my-skill --author-evals --save-suite author.json
+```
+
+`scan`、`try` 和 `audit` 默认汇总发现的作者题，不增加执行次数。上例的 `--author-evals` 单独保存作者题供审阅。分数反映 Skill 在作者示例上的表现，安装和移除建议仍以独立题为依据。[跑通两道示例题、盲评回答、合并两类题集](docs/guide.zh-CN.md#作者题集)。
+
+### 可选的模型裁判
+
+完成含开放式写作题、前端视觉题或作者题的实验后，把 `RUN_ID` 设为实验 ID，`JUDGE_MODEL` 设为裁判模型 ID。先在本地预览调用次数。
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --json
+```
+
+[正式调用模型裁判](docs/guide.zh-CN.md#可选的模型裁判)可能产生费用。裁判会按相反顺序各看一次两份回答。有分歧或不确定时，整对回答留待复核。裁判评分不改变安装或移除建议。
 
 ## 换模型后，哪些 Skill 还值得留？
 

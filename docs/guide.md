@@ -8,6 +8,9 @@ Each pair runs the same task twice on the same model. The **baseline** has no sk
 | --- | --- | --- | --- |
 | [`demo`](#offline-demo) | No | No | Yes, simulated |
 | [`scan`](#skill-discovery) | No | No | No |
+| [`benchmarks`](#shared-benchmarks) (unreleased) | No | No | No |
+| [`generate`](#generate-independent-cases) (unreleased) | No | No | Optional private suite |
+| `generate --generator MODEL --run -o FILE` (unreleased) | No | Yes, charges may apply | Private suite only |
 | [`try`](#try-before-installing) | No | No | Only an optional private suite. GitHub sources require a download |
 | `try --dry-run` | Yes | No | No |
 | `try --run` | Yes | Yes, charges may apply | One candidate run |
@@ -17,6 +20,10 @@ Each pair runs the same task twice on the same model. The **baseline** has no sk
 | [`eval --dry-run`](#preflight) | Yes | No | No |
 | [`eval`](#live-evaluation) | Yes | Yes, charges may apply | Yes |
 | [`history` and `report`](#reports) | No | No | No |
+| [`report --review-out` / `--review-in`](#blind-review) (unreleased) | No | No | Private sheet only |
+| [`judge RUN_ID -m MODEL`](#optional-llm-judge) (unreleased) | No | No | Preview only |
+| `judge RUN_ID -m MODEL --run -o FILE` (unreleased) | No | Yes, charges may apply | Private judge file only |
+| `report RUN_ID --judge-in FILE` (unreleased) | No | No | No, optional HTML |
 
 ## Installation
 
@@ -77,6 +84,233 @@ uvx skillabl8 try "$candidate" --suite routing.json --sha256 "$SKILL_HASH" -m "$
 
 Each invocation downloads the candidate again. The optional `--sha256` stops a changed package before Codex runs. Preflight checks what Codex can discover. To run a **potentially billable** test, set `CODEX_API_KEY` and replace `--dry-run` with `--run`. Use trusted skills only and review the [isolation limits](#isolation-and-privacy) first. The [execution limit](#local-skill-audit) also applies to `try`.
 
+## Shared benchmarks
+
+**Unreleased.** Use `uv run skillabl8` from the repository root throughout this workflow. The catalog works offline after setup. Replace the example skill directories with your own. Use `--show PACK` to inspect the fixed tasks and grading criteria before choosing.
+
+```sh
+uv run skillabl8 benchmarks
+uv run skillabl8 benchmarks --show frontend --json
+uv run skillabl8 scan ./unslop --json
+uv run skillabl8 try ./unslop --benchmark auto --save-suite proposed.json
+```
+
+In `scan --json`, `capabilities` lists labels inferred from the manifest. One skill may match writing, editing and humanizing. See `suggested_benchmarks` for matching packs. Automatic selection requires `--benchmark auto` and cannot be combined with named packs. If no suitable pack is available, inspect the reason. SkillAbl8 will not silently switch to the skill's examples.
+
+| Pack | What it tests | How to grade |
+| --- | --- | --- |
+| `csv` | CSV to JSON with string values | Local JSON check |
+| `review`, `refactor` | Diagnose a Python defect or make a specified edit | Local checks |
+| `test_design`, `property` | Select failing inputs or a regression property | Local checks |
+| `writing` | Six editing tasks and two controls against unnecessary edits | Blind review |
+| `humanizing` | Two extra rewrites that preserve voice and facts. Requires `writing` | Blind review |
+| `frontend` | Three web design briefs and one control | Visual review (390 px & 1440 px screenshots) |
+
+For two similar skills, name the same pack explicitly. Each gets a separate comparison against the no-skill baseline. At one repeat, the first plan schedules 32 Codex executions per model (2 skills × 8 tasks × 2 arms). Repeat `--benchmark` to combine packs. For a skill like Unslop, the second example adds a diary and a neighborhood invitation to the shared writing tasks.
+
+```sh
+uv run skillabl8 audit ./unslop ./editor --benchmark writing --save-plan editors.json
+uv run skillabl8 try ./unslop --benchmark writing --benchmark humanizing --save-suite prose.json
+```
+
+- **Freeze the comparison.** Keep the files outside the skills. The suite maps each public task to a pack in `benchmark.assignments` and stores blind criteria and control flags in `benchmark.rubrics`. Compare `benchmark.checksum` across suites to verify the same public tasks and criteria. Optional `--author-evals` appends [author cases](#author-evals) outside that checksum.
+- **Reuse a reviewed file.** Replace the selection flags with `--plan editors.json` on `audit` or `--suite prose.json` on `try`. Do not combine `--benchmark` with `--plan` or `--suite`. [Generated suites](#generate-independent-cases) remain tied to the original skill.
+- **Read the evidence.** After a [live audit](#local-skill-audit), inspect `benchmark_results[model][pack].targets` and `.controls` in `report RUN_ID --json`. Open-ended pairs stay pending until [human review](#blind-review) or an [optional model judge](#optional-llm-judge). Pending pairs are ungraded. Only eligible independent, automatically checked tasks count toward [recommendations](#which-evidence-counts). A writing-only run stays at `review` even after grading.
+- **Visual rendering (`frontend`).** Design skills without external runtime dependencies can run `--benchmark frontend` (or `--benchmark auto`). Candidate HTML is never executed during agent trials. When you export a blind review sheet (`--review-out`) or run the optional LLM judge (`judge --run`), SkillAbl8 renders each self-contained HTML response locally in an isolated, script-disabled, network-blocked headless Chromium browser (auto-detected or configured via `SKILLABL8_BROWSER`) at `390×844` and `1440×900`, capturing PNG screenshots and layout diagnostics (horizontal overflow, clipping, overlaps, and blocked external requests). Visual scores stay descriptive only and never trigger `install` or `remove`. Selecting a pack never bypasses runtime checks.
+
+Public packs use the same English prompts across skills. Automatic selection of the writing pack requires an editing signal. For a skill that only drafts prose, explicitly select `--benchmark writing` after reviewing the fit.
+
+Store exports outside the skill. Planning checks for public task IDs in bundled files, including renamed copies. That check cannot rule out paraphrased examples or prior model exposure. For a high-impact decision, confirm the result on fresh, independently checked tasks. In the JSON breakdown, `target_reads` and `control_reads` count enabled-arm process reads for completed pairs, including pending reviews. They cannot establish whether the model used the instructions.
+
+## Generate independent cases
+
+**Unreleased.** Use `uv run skillabl8` from the repository root for generation and for every command that reads the frozen suite, plan or resulting run. The current PyPI release predates this format.
+
+Use a skill directory, its `SKILL.md`, or a [public GitHub source](#try-before-installing). With a local source, the following example runs offline after dependencies are installed. Replace `./csv-helper` with your own CSV-to-JSON skill.
+
+```sh
+skill=./csv-helper
+uv run skillabl8 generate "$skill" --seed 42 --cases 24 --json
+uv run skillabl8 generate "$skill" --seed 42 --cases 24 -o cases.json
+uv run skillabl8 try "$skill" --suite cases.json
+uv run skillabl8 audit "$skill" --suite cases.json --save-plan audit.json
+```
+
+Without `-o`, inspect the preview. `--json` prints a summary. Use `-o FILE` or `--output DIR` to freeze a version 1 suite with its answer key and `generation` metadata. A directory gets `suite.json`. Keep the suite outside the skill package. The CLI creates a private file (mode `0600`) and refuses to overwrite it. Check the tasks before testing. Regenerate to change the tasks or skill package. The checksum detects accidental edits.
+
+For skills with multiple automatic checks, `generate --profile` selects one matching ability. A property-testing skill may support both `property` and `test_design`. Use `uv run skillabl8 generate ./bug-to-property-test --profile test_design --seed 42` to preview regression input selection. The other supported profiles are `csv`, `review` and `refactor`. The profile determines the task type. The generated suite stays bound to the skill fingerprint.
+
+### How the answers are checked
+
+| Skill | What the suite checks |
+| --- | --- |
+| CSV to JSON | Start with string records, encode CSV and check the round trip. A correct JSON answer must preserve the header keys and field values. The grader must reject a known faulty conversion. |
+| Property-based tests, such as `bug-to-property-test` | Select a property that accepts every corrected result and catches every faulty result in a bounded input domain. This tests property selection only. |
+| Code review, refactoring and general test design | Select and freeze exercises from the existing local bank. Model-assisted generation is unavailable for this bank. |
+
+The two dynamic generators default to eight scenario families and two controls. `--cases` accepts 3–50 tasks, including both controls. Each invocation picks a fresh seed unless you supply `--seed`. Reuse the printed seed to reproduce local cases on the same version. For model-assisted cases, reuse the actual file. If the CLI cannot verify answers independently, supply a [reviewed suite](#task-suites).
+
+The 24 tasks above give 22 targets and two controls. Several inputs with quoted commas can expose different mistakes, but **one family gets one vote** in the sign test. Inspect `generation.families` and the grouped `assessments[model].decision_targets` when variants share a family. Skill read counts still cover individual completed pairs. A family label alone cannot prove independence.
+
+### Optional model suggestions
+
+Set `GENERATOR` to an accessible model ID. Without `--run`, `--generator` only previews the plan. The following command **may incur charges**. It uses `CODEX_API_KEY` to call the OpenAI Responses API directly.
+
+```sh
+uv run skillabl8 generate "$skill" --generator "$GENERATOR" --run -o suggested.json
+```
+
+The generator receives a built-in capability description, scenario families and parameter constraints. The skill body, original examples and answer key stay local during generation. The model can propose scenario parameters. Local code validates them and computes the answers. It never accepts a model-supplied answer key or executes generated code.
+
+**If the same model suggests and solves the cases**, it may favor familiar inputs or overlook its own weak spots. The report records both the requested generator ID (`generator_model`) and the ID returned by the API (`resolved_model`). A match to either keeps the scores but forces `review` for that model and any upgrade involving it. The other model keeps its own assessment. ID matching cannot recognize every alias, and a different ID cannot guarantee independence. Confirm the result on fresh local cases or independently labeled tasks held out from tuning.
+
+### Reuse the frozen suite
+
+Use `audit DIR --suite FILE` for one local skill. The saved plan above embeds the suite. Set the model IDs and check both workspaces with Codex CLI before paying for an evaluation.
+
+```sh
+uv run skillabl8 eval "$skill" --suite cases.json -m "$NEW_MODEL" --dry-run
+uv run skillabl8 audit --plan audit.json --from "$OLD_MODEL" --to "$NEW_MODEL" --dry-run
+```
+
+For a live audit, review the [privacy limits](#isolation-and-privacy), set `CODEX_API_KEY` and replace the final `--dry-run` with `--run`. Read the result with `uv run skillabl8 report RUN_ID --details`. Reusing the saved suite avoids another generator call.
+
+## Author evals
+
+**Unreleased.** Run these examples from the repository root. `scan`, `try` and `audit` summarize available author cases under `author_evals` by default. Discovery adds no trials or model charges. Select the cases with `--author-evals` on `try` or `audit`. The [generate command](#generate-independent-cases) still creates independent cases only.
+
+### Two cases to try offline
+
+This temporary skill has one exact JSON check and one open-ended question for a human or [model judge](#optional-llm-judge). The suite and plan each contain only those two cases.
+
+```sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/skillabl8.XXXXXXXX")
+skill="$work/csv-helper"
+mkdir -p "$skill/evals"
+cat > "$skill/SKILL.md" <<'SKILL'
+---
+name: csv-helper
+description: Convert CSV to JSON.
+---
+Return an array of objects. Keep every value as a string.
+SKILL
+cat > "$skill/evals/evals.json" <<'JSON'
+{
+  "skill_name": "csv-helper",
+  "evals": [
+    {"id": 1, "prompt": "Convert CSV to JSON. Return JSON only.\nid\n007",
+     "expect": {"json_equals": [{"id": "007"}]}},
+    {"id": 2, "prompt": "Why keep CSV code 007 as text?",
+     "expected_output": "Preserve the leading zeros.",
+     "expectations": ["Mention what would be lost by converting to a number."]}
+  ]
+}
+JSON
+uv run skillabl8 scan "$skill" --json
+uv run skillabl8 try "$skill" --author-evals --save-suite "$work/author.json"
+uv run skillabl8 audit "$skill" --author-evals --save-plan "$work/reviewed.json"
+```
+
+Use the same shell to reuse the saved suite or audit plan **without** `--author-evals`. The first two commands preview the author cases. The last two build a mixed plan with ten independent tasks and two author cases. All four commands run locally without a model.
+
+```sh
+uv run skillabl8 try "$skill" --suite "$work/author.json"
+uv run skillabl8 audit --plan "$work/reviewed.json" --from old-model --to new-model
+uv run skillabl8 generate "$skill" --seed 42 -o "$work/independent.json"
+uv run skillabl8 audit "$skill" --suite "$work/independent.json" --author-evals --save-plan "$work/mixed.json"
+```
+
+At one repeat, the mixed plan schedules 24 Codex executions per model. Author cases are **descriptive only**. An author-only run yields `review` even if every answer passes. In a mixed run the main scores and recommendations use the independent suite. Check `author_results[model]` for scored, pending and incomplete pairs and any known generator overlap. A matching input across the two sources blocks the merge.
+
+To combine author cases with a [fixed public pack](#shared-benchmarks), use the same temporary skill. These files share the same `benchmark.checksum`. The second also contains the two author cases.
+
+```sh
+uv run skillabl8 try "$skill" --benchmark csv --save-suite "$work/public.json"
+uv run skillabl8 try "$skill" --benchmark csv --author-evals --save-suite "$work/combined.json"
+```
+
+### Where cases come from
+
+The private suite retains declared `split`, `generator_model` or `provenance.model` and short attribution notes such as `provenance.blinded_from`. The report counts declared tune and holdout cases. A null `generator_overlap` means some generator IDs are unknown and no match was detected. Author labels are self-reported.
+
+- Inside the skill, SkillAbl8 looks for `evals/evals.json` and `evals.json`. For `repo/skills/<slug>`, it also checks `repo/evals/<name>/evals.json` and `repo/evals/<name>/<suite>/evals.json`. Both `<name>` and `skill_name` must match the `name` in `SKILL.md`. A GitHub candidate uses the same downloaded archive. Discovery never searches upstream for missing files.
+- Declare inputs in the case's `files` list, for example `["fixtures/orders.csv"]`. Only supported UTF-8 data files under `files/` or `fixtures/` beside the dataset are eligible. Links, executable files and reserved names are rejected. Check `skipped` for unusable or duplicate cases.
+- Only explicit `expect.answer`, `expect.json_equals` and `expect.python_ast` checks grade locally during the run. Without them, `expected_output`, `expectations` and `assertions` supply private review criteria. SkillAbl8 never runs an author's grading scripts. Author cases test responses only. They cannot verify external tools, services or other runtime dependencies.
+
+### Blind review
+
+Use this workflow for open-ended author cases, [writing benchmarks](#shared-benchmarks), or [frontend visual benchmarks](#shared-benchmarks). For the two-editor plan, substitute `editors.json` for `"$work/reviewed.json"`. Set `work=$(mktemp -d)` for each skill's review sheet and use its own run ID.
+
+**Live runs send content to the model service and may incur charges.** Inspect the skill, inputs and plan first. Use only trusted material. Install Codex CLI and set `CODEX_API_KEY` and `MODEL` to your key and an accessible model ID. To test an upgrade, replace `-m "$MODEL"` with `--from "$OLD_MODEL" --to "$NEW_MODEL"`. You can also run directly with `uv run skillabl8 audit "$skill" --author-evals -m "$MODEL" --run`.
+
+```sh
+uv run skillabl8 audit --plan "$work/reviewed.json" -m "$MODEL" --run
+```
+
+Set `RUN_ID` to the completed run's ID. Export a new private file outside the skill. It contains prompts, inputs, criteria and verbatim answers. Model and arm labels are hidden, but the text may identify them. For runs containing `frontend` visual tasks, this also renders screenshots locally and writes a companion private offline gallery (`blind.visual.html`, mode `0600`) with side-by-side 390 px / 1440 px screenshots, layout diagnostics, and a button to download the filled JSON sheet.
+
+```sh
+uv run skillabl8 report "$RUN_ID" --review-out "$work/blind.json"
+```
+
+In every pair set only `A.passed` and `B.passed` to JSON `true` or `false`. Both may pass or fail. Preserve the order and all other fields.
+
+```sh
+uv run skillabl8 report "$RUN_ID" --review-in "$work/blind.json" --json
+```
+
+The report verifies the original evidence and applies the marks for **this invocation only**. It leaves the saved run unchanged. Keep the completed sheet private and pass it again to reproduce the graded report. Unreviewed pairs stay pending and do not count as failures.
+
+## Optional LLM judge
+
+**Unreleased.** Run from the repository root. The judge reads open-ended [writing and frontend visual benchmarks](#shared-benchmarks) and [author cases](#author-evals) from a complete, verified experiment. It uses the saved answers without rerunning the agent. Automatic checks and recommendations stay unchanged.
+
+An explicit run ID is required. Set `RUN_ID` to the experiment ID and `JUDGE_MODEL` to a model that supports [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) (and vision inputs when judging `frontend` visual cases). Preview the call budget locally without an API key or browser. Add `--json` for scripting.
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --json
+```
+
+Budget two calls for each tested model, open-ended case and repeat. For one model and one repeat, the question about leading zeros needs two calls. The JSON check needs none.
+
+- `--max-calls 100` caps requests for this invocation. `--timeout 90` limits each call to 90 seconds. The call cap cannot limit token costs.
+- Each text case payload is limited to 1 MiB of serialized UTF-8 and 32 criteria. A nonempty `expected_output` counts as one criterion. Each visual case renders up to 4 viewports (up to 2 MiB per PNG, 10 MiB total request) with scripts and external requests disabled; raw HTML source is not sent to the visual judge.
+
+To inspect the exact case material locally, use `uv run skillabl8 report "$RUN_ID" --review-out blind.json`. Keep this file private.
+
+**The next command may incur charges.** It uses `CODEX_API_KEY` to call the OpenAI Responses API directly. Only the prompt, declared inputs, criteria and both answers are sent as case data. Their text can reveal identities or secrets. Inspect the material and confirm you trust the provider before sending it. Choose a new private output file.
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --run -o judge.json
+```
+
+Two independent requests show the same candidates in opposite orders, with model and arm labels hidden. Each response gets `pass`, `fail` or `uncertain` for each criterion, with a brief reason. Text passes require a verbatim quote from that answer; visual passes require grounded visual/diagnostic evidence and a successfully rendered page (unrendered responses cannot pass). An answer must pass every criterion in both rounds. Any uncertainty or disagreement leaves the **whole pair pending**. Pending pairs do not count as failures. Offline replay (`--judge-in`) verifies saved text quotes or render diagnostics without launching a browser.
+
+Replay the file offline. Omit `--html graded.html` for terminal output only.
+
+```sh
+uv run skillabl8 report "$RUN_ID" --judge-in judge.json --html graded.html
+```
+
+Check the requested and returned judge IDs and any overlap warnings for the tested model or a known case generator. Reversing the order cannot rule out shared biases. SkillAbl8 verifies that quotes come from the answers. Check whether each quote actually supports its rating.
+
+`--judge-in` applies to this report only and leaves the original run intact. For a separate [human review](#blind-review), omit `--judge-in`. It cannot be combined with `--review-in` or `--review-out`.
+
+For a private audit, look up a `pair_id` from the judge file's `outcomes` in `blind.json`. In `rounds`, `AB` uses the sheet's answer labels and `BA` swaps them. Criterion numbers start at 1, with a nonempty `expected_output` first, followed by `criteria`. The checksum detects accidental edits. It cannot authenticate the source of an externally supplied file.
+
+### Resume interrupted judging
+
+The first refusal, invalid result, communication error or change in the returned model ID stops judging without automatic retries. Unfinished pairs stay pending. The output file keeps the verified results. If that file is named `partial.json`, use the same run ID and judge model to preview the remaining calls and then resume. **The second command may incur charges.**
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --resume partial.json --json
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --resume partial.json --run -o resumed.json
+```
+
+Only a partial file can be resumed. The original stays intact. SkillAbl8 reuses each verified call, including one completed round of a pair. Uncertain or conflicting ratings are complete and never retried. `--max-calls` applies to the remaining requests.
+
+SkillAbl8 saves a private checkpoint before each request. Wait for the original process to exit before resuming. A request interrupted before its response was saved may still be billed and will be sent again on resume.
+
 ## Local skill audit
 
 ```sh
@@ -90,16 +324,16 @@ The first command searches the [usual directories](#skill-discovery). Supply one
 
 | Planning result | Next step |
 | --- | --- |
-| `ready` | Check that the generated tasks represent your work. Each suite includes at least one nearby control that the skill should leave alone. |
+| `ready` | Check that the tasks represent your work. Independent suites include at least one nearby control. [Author-only suites](#author-evals) can run without controls. |
 | `needs_suite` | No reliable local answer key. Replace `suite: null` in a saved plan with a [version 1 suite](#task-suites) in JSON, including a target and a control. |
 | `unsupported` | Possible external service, script, browser, credential or other runtime dependency, or unreadable/oversized manifest. Inspect the reason. A plan cannot bypass this check. |
 | `skipped` | The saved plan omits the generated suite by setting it to `null`. |
 
-**Where the tasks come from.** The offline generator inspects `SKILL.md` up to 256 KiB. It can replay up to 12 documented input/output pairs, two-column examples or routing mappings with short answers or JSON objects/arrays. Replayed examples test recall of those cases. Add unseen tasks to test generalization. The built-in exercises cover CSV to JSON, selecting regression-test inputs, diagnosing small Python defects and making tightly specified Python edits. Each set has six targets and one control. Description and heading matches are heuristic. A diagnosis exercise cannot establish the quality of a repository review. Open-ended writing, visual quality and actual integrations need their own evaluation.
+**Default tasks without an explicit suite, benchmark or author selection.** The offline generator inspects `SKILL.md` up to 256 KiB. It can replay up to 12 documented input/output pairs, two-column examples or routing mappings with short answers or JSON objects/arrays. Replayed examples test recall of those cases. Add unseen tasks to test generalization. The built-in exercises cover CSV to JSON, selecting regression-test inputs, diagnosing small Python defects and making tightly specified Python edits. Each set has six targets and one control. Description and heading matches are heuristic. A diagnosis exercise cannot establish the quality of a repository review. For open-ended writing, select a [shared benchmark](#shared-benchmarks). Visual quality and live integrations require separate evaluation.
 
 The CSV exercise assumes a header row, an array of objects and string values. A conflicting declaration such as rows of arrays, typed numbers or JSON Lines requires a custom suite. Old copies of the incompatible built-in prompts are rejected. Inspect the proposed tasks because free-form descriptions can be ambiguous.
 
-**Review before running.** `--save-plan` creates a new private JSON file outside the packages. It contains absolute paths, fingerprints, prompts, examples and expected answers. Keep it out of version control. Remove entries to narrow the batch or edit the tasks. Keep the same paths and package fingerprints. A changed skill requires a fresh plan. An edited suite gets a new fingerprint. Ordinary `audit --json` includes names, paths, IDs, hashes and scan diagnostics, omitting skill bodies, prompts and raw responses.
+**Review before running.** `--save-plan` creates a new private JSON file outside the packages. It contains absolute paths, fingerprints, prompts, examples and expected answers. Keep it out of version control. Remove entries to narrow the batch or edit unfrozen tasks. Keep the same paths and package fingerprints. A changed skill requires a fresh plan. An edited suite gets a new fingerprint. Ordinary `audit --json` includes names, paths, IDs, hashes and scan diagnostics, omitting skill bodies, prompts and raw responses.
 
 After reviewing the plan, set `CODEX_API_KEY` and replace the model variables with IDs you can access. This command **sends content to the model service and can incur charges**.
 
@@ -125,20 +359,23 @@ After a run, look at `skills[].decisions[model]` in `try --json` or `audit --jso
 - **Read evidence.** `verified_reads`, `unknown_reads` and `not_observed_reads` count enabled runs in complete pairs for those same cases. `model_delivery` stays `unknown` with the current Codex adapter.
 - **Recommendation.** `action` and `reason` account for task quality, controls and read evidence. For example, `effect` can be `harmful` while `action` is `review` if a changed target lacks a verified read.
 
-Average changes in total tokens (input plus output) and elapsed milliseconds cover all complete pairs, including controls. Missing cost data stays unknown. Weigh those changes against your budget.
+Average changes in total tokens (input plus output) and elapsed milliseconds cover complete pairs, including controls. Mixed plans exclude author cases from these averages even though they count toward the execution budget. Missing cost data stays unknown.
 
 | Evidence on the tested model | Candidate | Installed |
 | --- | --- | --- |
 | Clear target gain with verified reads and no regressions | `install` | `keep` |
 | Consistent verified decline without target or control wins | `skip` | `remove` — retest before removing for this model |
 | Every target pair tied across at least six distinct new tasks, with verified reads and unchanged, usable controls | `skip` — defer installation | `review` |
+| [Generator matches the tested model](#optional-model-suggestions) (unreleased) | `review` | `review` |
 | Incomplete data, weak checks, inconclusive or mixed results | `review` | `review` |
 
 A tie can justify waiting to install. It cannot establish equivalence. No action changes the user's installation. Plans and demos never produce an action. `counts` groups tested skills by model and action. Inspect `skills[].status` for skipped or unsupported entries.
 
-Each tested skill gets a separate `run_id`. `report RUN_ID --json` rechecks the evidence and recomputes `decisions`, `upgrade` and the underlying `assessments` at the top level. The original `skills[].assessments[model]` fields remain available in the batch output. `targets` and `controls` are analyzed separately. The existing `summaries` in a saved report still cover the full suite. Read counts include enabled arms of complete pairs only.
+Each tested skill gets a separate `run_id`. `report RUN_ID --json` rechecks the evidence and recomputes `decisions`, `upgrade` and the underlying `assessments` at the top level. The original `skills[].assessments[model]` fields remain available in the batch output. `targets` and `controls` are analyzed separately. Use `benchmark_results` for [public packs](#shared-benchmarks) and `author_results` for [author cases](#author-evals). Read counts include enabled arms of complete pairs only.
 
 #### Which evidence counts?
+
+Only independent, automatically checked targets and controls can support an action. Author cases and blind ratings describe performance without affecting recommendations, even in mixed plans.
 
 - **Independent answers.** The candidate's own examples and routing mappings can demonstrate recall, even if their answers are wrong. A suite containing only replays always yields `review`. Renaming IDs, reordering tasks or editing a control does not turn a recognized example into new evidence. In mixed suites, `task_evidence.replayed` identifies excluded tasks and `assessments[model].decision_targets` reports the remaining targets. Decision lift, verified target counts and upgrade changes use only the new cases. With no eligible targets the decision lift and upgrade change are null. The raw rates in `assessments[model].targets` include replays. Conflicting results warrant review.
 - **Distinct inputs.** The CLI checks normalized whitespace and Unicode in prompts and input file contents without changing what the model sees. Suspected duplicates with matching file names block directional conclusions and recommendations. Check `task_evidence.duplicates`. Neither check can recognize every paraphrase or establish independence.
@@ -181,6 +418,7 @@ The CLI also compares normalized target prompts and input files against bundled 
 
 | Field | Rule |
 | --- | --- |
+| `id` | Unique within the suite. The development version reserves `abl8g-` for generated tasks and `abl8b-` for public benchmarks with provenance. |
 | `kind` | `target` by default, or `control` for an adjacent task outside the intended scope |
 | `expect.json_equals` | A native JSON value, including explicit `null`. Compares the full response, ignoring object key order while preserving array order and types. Duplicate keys fail. |
 | `expect.python_ast` | Complete Python source. Compares syntax trees without executing either snippet. Different implementations can fail even if behavior matches. |
@@ -260,13 +498,15 @@ Subtract the baseline pass rate from the enabled pass rate for each model. Compa
 | `harmful` | The skill hurt performance. Inspect regressions before revising or disabling it |
 | `inconclusive` | Check for incomplete pairs, ties, conflicting results, or too few independent tasks. This result cannot establish equivalence or show that the model learned the skill |
 
-Each task gets equal weight after averaging its repeats. A higher pass rate with the skill counts as one task win, a lower rate as one loss. Repeating one task 100 times still yields one independent task.
+Each task gets equal weight after averaging its repeats. A higher pass rate with the skill counts as one task win, a lower rate as one loss. Repeating one task 100 times still yields one independent task. For [generated variants](#how-the-answers-are-checked), the decision uses one vote per scenario family.
 
 The two-sided exact sign test excludes tied tasks. Three wins out of three give p = 0.25. Six wins out of six give p = 0.03125. A directional verdict requires complete pairs, p < 0.05, and agreement between the majority of non-tied tasks and the mean pass-rate change. The test assumes independent tasks. Each model is evaluated separately, without correction for multiple comparisons.
 
 ## Isolation and privacy
 
 Each Codex trial gets a fresh workspace, home directory, and Codex profile with bundled skills disabled. SkillAbl8 copies the selected package into the enabled workspace, verifies its fingerprint, and checks `skills/list` before execution. The baseline inventory must be empty. The enabled inventory must contain only the expected skill at the expected path.
+
+The development version removes the package's top-level `evals/`, `evals.json` and recognized byte-for-byte copies of datasets from the enabled copy. Both arms get the task prompt and declared inputs. Inspect other skill files for embedded answers or paraphrases. The original installation stays intact.
 
 The legacy `loaded` field is `true` only for a verified read and `null` otherwise. See [read evidence](#reading-the-advice). A single-skill test cannot predict interactions between multiple skills.
 
@@ -278,6 +518,8 @@ Local records are plain text under `~/.skillabl8`. To use another directory, set
 | --- | --- |
 | `runs.sqlite3` | Tasks, input files, expectations, skill paths, candidate references, fingerprints, and run settings |
 | `<run-id>/trials.jsonl` | Answers, requested outputs, checks, timings, token counts, and errors for each trial |
+| [Blind review sheet](#blind-review) | Private JSON created with mode `0600`. Contains case text, inputs, grading criteria, both replies and any marks you add. Keep it outside version control. |
+| [Judge file](#optional-llm-judge) | Private JSON created with mode `0600`. Includes judge IDs, per-criterion ratings, reasons and evidence excerpts. Keep it out of version control. |
 | Exported HTML | Decisions, aggregates, task IDs, model and skill names, run metadata, and fingerprints. Omits prompts, raw answers, input and output files, errors, candidate references, and local paths |
 
 Checksums help detect accidental edits. Anyone who can rewrite both the database and trial records can change the checksums. Review names and identifiers before sharing HTML.
@@ -288,9 +530,9 @@ All subcommands support `--json`. Rates and deltas are fractions. A `delta` of `
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Command completed, including wrong answers, regressions, or inconclusive results |
-| `1` | Incomplete run, or no eligible skills for `try` or `audit` with `--run` or `--dry-run`. Inspect the per-skill status and saved report errors. |
-| `2` | Command error, including invalid input, startup failure, failed preflight, or inconsistent evidence |
+| `0` | Command completed, including wrong answers, regressions or inconclusive results. Judge previews and completed judging also return 0, even when ratings disagree. |
+| `1` | Incomplete run, or no eligible skills for `try` or `audit` with `--run` or `--dry-run`. For `judge`, a refusal, invalid response, communication failure or model ID change leaves a [verifiable partial file](#resume-interrupted-judging). |
+| `2` | Invalid arguments, validation errors, startup failure, failed preflight or inconsistent evidence |
 
 Testing continues after a wrong answer. An execution error stops new trials for that model. A setup or isolation failure stops new trials across the experiment. Work already in progress may finish. Incomplete pairs are excluded from rates and leave the affected model's verdict inconclusive.
 

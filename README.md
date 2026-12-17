@@ -67,6 +67,51 @@ This downloads a temporary archive and creates a suite without calling a model. 
 
 [Review and pin the candidate](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#try-before-installing) with `--sha256` and reuse your cases with `--suite routing.json`. Only run trusted skills and tasks.
 
+## Can two writing skills take the same test?
+
+**Unreleased.** From the repository root, preview the public cases and replace the example paths with two local skills. These commands make no model calls.
+
+```sh
+uv run skillabl8 benchmarks --show writing
+uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan editors.json
+```
+
+Both skills get the same six editing tasks and two controls. Can each one make a repair email clearer **without promising a repair by Friday**? Can it leave a transcript alone? Each skill runs separately against a no-skill baseline. Review the answers blind by hand or with an optional model judge. These ratings inform your choice and keep the automatic recommendation at **review**.
+
+[Choose and combine benchmarks](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#shared-benchmarks) for local checks, text blind review, or local headless Chromium visual review (`frontend` at 390 px and 1440 px).
+
+## Generate independent cases
+
+**Unreleased.** Run from the repository root with `uv run`. Replace `./csv-helper` with a local skill that converts CSV to JSON while preserving strings.
+
+```sh
+uv run skillabl8 generate ./csv-helper --seed 42 -o cases.json
+uv run skillabl8 audit ./csv-helper --suite cases.json --save-plan audit.json
+```
+
+Both steps run locally without a model. SkillAbl8 builds the answer key from structured records, then writes the CSV that both arms receive. Freeze the suite once and reuse it across models. If you opt into model-assisted generation and test the same model, its scores remain visible but its action is **review**. [Supported skills, scenario families and model overlap](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#generate-independent-cases).
+
+## Try the author's own cases
+
+**Unreleased.** From the repository root, point these commands at a local skill with an `evals.json` file.
+
+```sh
+uv run skillabl8 scan ./my-skill --json
+uv run skillabl8 try ./my-skill --author-evals --save-suite author.json
+```
+
+`scan`, `try` and `audit` summarize available cases without adding trials. Here `--author-evals` saves only the author's cases for review. Their scores show how the skill handles its own examples. Installation and removal advice depends on independent cases. [Run a two-case example, grade answers blind and combine both sources](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#author-evals).
+
+### Optional LLM judge
+
+After a run with open-ended writing, frontend visual, or author cases, set `RUN_ID` to the completed run and `JUDGE_MODEL` to the judge's model ID. Preview the number of calls locally.
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --json
+```
+
+[Live judging](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#optional-llm-judge) may incur charges. The judge sees both answers twice, in opposite orders. Uncertainty or disagreement leaves the pair for review. Judge scores never change installation or removal advice.
+
 ## Which installed skills still help?
 
 Start with an inventory, then replace `./my-skill` with the directory of a skill you want to test.
