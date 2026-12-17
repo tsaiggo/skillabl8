@@ -13,7 +13,6 @@ import {
   Moon,
   RefreshCw,
   Scale,
-  Search,
   Settings,
   Sun,
   X,
@@ -71,7 +70,7 @@ export function App({ boot }: { boot: BootPayload }) {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [unlockOpen, setUnlockOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const canOperate = boot.live && authorized;
@@ -85,7 +84,6 @@ export function App({ boot }: { boot: BootPayload }) {
     }
   }, [dark]);
 
-  // Auto-restore operator token in LAN mode if already present in sessionStorage
   useEffect(() => {
     if (!boot.live || !boot.lan || authorized) return;
     const saved = getStoredToken();
@@ -175,7 +173,7 @@ export function App({ boot }: { boot: BootPayload }) {
       return;
     }
     setTab(next);
-    setMobileNavOpen(false);
+    setMobileMenuOpen(false);
   }
 
   function lockLanSession() {
@@ -193,7 +191,7 @@ export function App({ boot }: { boot: BootPayload }) {
     locked?: boolean;
     hidden?: boolean;
   }> = [
-    { id: "matrix", label: t(lang, "navMatrix"), icon: LayoutGrid },
+    { id: "matrix", label: lang === "zh" ? "链路与矩阵" : "Gate & Matrix", icon: LayoutGrid },
     {
       id: "check",
       label: t(lang, "navCheck"),
@@ -204,22 +202,20 @@ export function App({ boot }: { boot: BootPayload }) {
     { id: "runs", label: t(lang, "navRuns"), icon: History, badge: snapshot.kpis.total_runs },
     {
       id: "compare",
-      label: t(lang, "navCompare"),
+      label: lang === "zh" ? "v1 → v2" : "Compare",
       icon: GitCompare,
       badge: snapshot.compare_candidates.length || undefined,
     },
     {
       id: "review",
-      label: t(lang, "navReview"),
+      label: lang === "zh" ? "盲评与裁判" : "Review",
       icon: Scale,
       badge: snapshot.kpis.pending_blind_runs || undefined,
       locked: boot.live && !authorized,
       hidden: !boot.live,
     },
-    { id: "reference", label: t(lang, "navReference"), icon: BookOpen },
+    { id: "reference", label: lang === "zh" ? "赛道参考" : "Reference", icon: BookOpen },
   ];
-
-  const activeNavLabel = navItems.find((i) => i.id === tab)?.label ?? "SkillAbl8";
 
   const statusMeta = !boot.live
     ? { label: t(lang, "modeStatic"), dot: "bg-ink-subtle" }
@@ -229,291 +225,249 @@ export function App({ boot }: { boot: BootPayload }) {
         ? { label: t(lang, "modeLanOperator"), dot: "bg-good" }
         : { label: t(lang, "modeLanReadonly"), dot: "bg-warn" };
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between">
-      <div>
-        {/* Brand Header (flush 52px matching top command bar) */}
-        <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-6 w-6 items-end justify-center gap-[2px] rounded-md border border-good/30 bg-good-soft p-1"
-              aria-hidden="true"
-            >
-              <i className="block h-[42%] w-[3px] rounded-[1px] bg-good/70" />
-              <i className="block h-[72%] w-[3px] rounded-[1px] bg-good/85" />
-              <i className="block h-full w-[3px] rounded-[1px] bg-good" />
-            </span>
-            <span className="text-[13px] font-semibold tracking-tight text-ink">SkillAbl8</span>
-            <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle">
-              Studio
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(false)}
-            className="rounded-md p-1 text-ink-muted hover:text-ink lg:hidden"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Navigation Links */}
-        <nav className="space-y-0.5 p-2.5" aria-label="Primary">
-          {navItems
-            .filter((item) => !item.hidden)
-            .map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectTab(item.id)}
-                  className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] transition-colors ${
-                    active
-                      ? "bg-elevated font-medium text-ink shadow-[inset_0_0_0_1px_var(--sb-border)]"
-                      : "text-ink-muted hover:bg-elevated/55 hover:text-ink"
-                  }`}
-                >
-                  {active && (
-                    <span className="absolute top-1.5 bottom-1.5 left-0 w-[2.5px] rounded-r-full bg-good" />
-                  )}
-                  <span className="flex items-center gap-2.5">
-                    <Icon
-                      className={`h-3.5 w-3.5 shrink-0 ${active ? "text-good" : "text-ink-subtle"}`}
-                    />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.locked ? (
-                    <Lock className="h-3 w-3 text-ink-subtle/70" />
-                  ) : item.badge !== undefined ? (
-                    <span className="font-mono text-[10.5px] text-ink-subtle">{item.badge}</span>
-                  ) : null}
-                </button>
-              );
-            })}
-        </nav>
-      </div>
-
-      {/* Whisper-Quiet Bottom Rail Footer */}
-      <div className="space-y-2 border-t border-border p-3">
-        {/* Session Status & Compact LAN Operator Action */}
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dot}`} />
-            <span className="truncate text-[11px] font-medium text-ink-muted">
-              {statusMeta.label}
-            </span>
-          </div>
-          {boot.live && boot.lan && !authorized && (
-            <button
-              type="button"
-              onClick={() => setUnlockOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-surface-2"
-              title={t(lang, "unlockOperator")}
-            >
-              <KeyRound className="h-3 w-3 text-warn" />
-              <span>{lang === "zh" ? "解锁" : "Unlock"}</span>
-            </button>
-          )}
-          {boot.live && boot.lan && authorized && (
-            <button
-              type="button"
-              onClick={lockLanSession}
-              className="shrink-0 rounded-md p-1 text-ink-subtle hover:bg-elevated hover:text-ink"
-              title={t(lang, "lockOperator")}
-            >
-              <Lock className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-
-        {/* Utility Icons Row */}
-        <div className="flex items-center gap-1.5">
-          {canOperate && (
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span>{t(lang, "settings")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
-            className="flex items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-muted hover:border-border-strong hover:text-ink"
-            title="Switch language"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>{lang === "zh" ? "EN" : "中"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDark((d) => !d)}
-            className="flex items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:border-border-strong hover:text-ink"
-            aria-label="Toggle theme"
-          >
-            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-
   return (
-    <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Desktop Carbon Rail */}
-      <aside className="sticky top-0 hidden h-screen w-[224px] shrink-0 border-r border-border bg-rail lg:block">
-        {sidebarContent}
-      </aside>
-
-      {/* Mobile Drawer Sidebar */}
-      {mobileNavOpen && (
-        <div
-          className="fixed inset-0 z-50 flex bg-black/50 backdrop-blur-[2px] lg:hidden"
-          onClick={() => setMobileNavOpen(false)}
-        >
-          <aside
-            className="h-full w-64 border-r border-border bg-rail shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
-
-      {/* Main Workspace */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Flush 52px Command Header */}
-        <header className="sticky top-0 z-20 flex h-[52px] items-center justify-between gap-3 border-b border-border bg-canvas/85 px-4 backdrop-blur-md sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+    <div className="min-h-screen bg-canvas text-ink">
+      {/* Magpie-inspired Floating Frosted Top Navbar */}
+      <header className="sticky top-0 z-30 border-b border-border bg-canvas/82 backdrop-blur-md">
+        <div className="mx-auto flex h-[60px] max-w-[1180px] items-center justify-between gap-4 px-4 sm:px-6">
+          {/* Brand */}
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setMobileNavOpen(true)}
-              className="rounded-lg border border-border p-1.5 text-ink-muted lg:hidden"
-              aria-label="Open navigation"
+              onClick={() => selectTab("matrix")}
+              className="flex items-center gap-2.5 text-left"
             >
-              <Menu className="h-4 w-4" />
-            </button>
-            <div className="flex items-baseline gap-2.5 truncate">
-              <h1 className="text-[13.5px] font-semibold tracking-tight text-ink">
-                {activeNavLabel}
-              </h1>
-              <span className="hidden font-mono text-[11px] text-ink-subtle md:inline">
-                {snapshot.kpis.skills_count} skills · {snapshot.kpis.models_count} models ·{" "}
-                {snapshot.kpis.total_runs} runs
+              <span
+                className="flex h-7 w-7 items-end justify-center gap-[2px] rounded-lg bg-ink p-1.5"
+                aria-hidden="true"
+              >
+                <i className="block h-[42%] w-[3.5px] rounded-[1px] bg-good/75" />
+                <i className="block h-[72%] w-[3.5px] rounded-[1px] bg-good/90" />
+                <i className="block h-full w-[3.5px] rounded-[1px] bg-good" />
               </span>
-            </div>
+              <span className="text-[15px] font-bold tracking-tight text-ink">SkillAbl8</span>
+            </button>
+
+            <span className="hidden items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-muted sm:inline-flex">
+              <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`} />
+              <span>{statusMeta.label}</span>
+            </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative w-44 sm:w-64">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t(lang, "searchPlaceholder")}
-                className="w-full rounded-lg border border-border bg-surface py-1.5 pr-2.5 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-border-strong focus:outline-none"
-              />
-            </div>
+          {/* Center Clean Horizontal Nav */}
+          <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary">
+            {navItems
+              .filter((item) => !item.hidden)
+              .map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
+                      active
+                        ? "bg-elevated font-semibold text-ink shadow-[inset_0_0_0_1px_var(--sb-border)]"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {item.locked ? (
+                      <Lock className="h-3 w-3 opacity-60" />
+                    ) : item.badge !== undefined ? (
+                      <span className="font-mono text-[10.5px] text-ink-subtle">{item.badge}</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+          </nav>
 
+          {/* Right Utility Controls */}
+          <div className="flex items-center gap-1.5">
+            {boot.live && boot.lan && !authorized && (
+              <button
+                type="button"
+                onClick={() => setUnlockOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:border-border-strong"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-warn" />
+                <span className="hidden sm:inline">{lang === "zh" ? "解锁操作" : "Unlock"}</span>
+              </button>
+            )}
+            {boot.live && boot.lan && authorized && (
+              <button
+                type="button"
+                onClick={lockLanSession}
+                className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink"
+                title={t(lang, "lockOperator")}
+              >
+                <Lock className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {canOperate && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink"
+                title={t(lang, "settings")}
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+            )}
             {boot.live && (
               <>
                 <a
                   href="/api/export.html"
                   download="skillabl8-workbench.html"
-                  className="hidden items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink sm:inline-flex"
+                  className="hidden items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink sm:inline-flex"
+                  title={t(lang, "exportStatic")}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>{t(lang, "exportStatic")}</span>
                 </a>
                 <button
                   type="button"
                   onClick={refreshSnapshot}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+                  className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink"
                   title={t(lang, "refresh")}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink-muted hover:border-border-strong hover:text-ink"
+              title="Switch language"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>{lang === "zh" ? "EN" : "中"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink"
+              aria-label="Toggle theme"
+            >
+              {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted lg:hidden"
+              aria-label="Toggle navigation"
+            >
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
           </div>
-        </header>
+        </div>
 
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 sm:px-6">
-          {tab === "matrix" && (
-            <MatrixView
-              snapshot={snapshot}
-              lang={lang}
-              query={query}
-              filterTrack={filterTrack}
-              filterAction={filterAction}
-              selectedKey={inspected ? `${inspected.skill}::${inspected.model}` : null}
-              canOperate={canOperate}
-              onFilterTrack={setFilterTrack}
-              onFilterAction={setFilterAction}
-              onSelectCell={handleSelectCell}
-              onGoCheck={() => selectTab("check")}
-            />
-          )}
+        {/* Mobile Nav Dropdown */}
+        {mobileMenuOpen && (
+          <div className="border-t border-border bg-surface px-4 py-3 lg:hidden">
+            <div className="grid grid-cols-2 gap-1.5">
+              {navItems
+                .filter((item) => !item.hidden)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-medium ${
+                        active
+                          ? "border-border-strong bg-elevated text-ink"
+                          : "border-transparent text-ink-muted"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.locked && <Lock className="h-3 w-3 opacity-60" />}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+      </header>
 
-          {tab === "runs" && (
-            <RunsView
-              runs={snapshot.runs}
-              lang={lang}
-              query={query}
-              filterTrack={filterTrack}
-              canOperate={canOperate}
-              onInspectRunModel={handleInspectRunModel}
-              onOpenReview={(id) => openReviewForRun(id, "human")}
-              onOpenJudge={(id) => openReviewForRun(id, "judge")}
-            />
-          )}
+      {/* Main Centered Editorial Container */}
+      <main className="mx-auto w-full max-w-[1180px] px-4 py-8 sm:px-6">
+        {tab === "matrix" && (
+          <MatrixView
+            snapshot={snapshot}
+            lang={lang}
+            query={query}
+            onQueryChange={setQuery}
+            filterTrack={filterTrack}
+            filterAction={filterAction}
+            selectedKey={inspected ? `${inspected.skill}::${inspected.model}` : null}
+            canOperate={canOperate}
+            isLanLocked={boot.live && boot.lan && !authorized}
+            onFilterTrack={setFilterTrack}
+            onFilterAction={setFilterAction}
+            onSelectCell={handleSelectCell}
+            onGoCheck={() => selectTab("check")}
+          />
+        )}
 
-          {tab === "compare" && (
-            <CompareView
-              live={boot.live}
-              candidates={snapshot.compare_candidates}
-              precomputed={snapshot.precomputed_compares}
-              lang={lang}
-            />
-          )}
+        {tab === "runs" && (
+          <RunsView
+            runs={snapshot.runs}
+            lang={lang}
+            query={query}
+            filterTrack={filterTrack}
+            canOperate={canOperate}
+            onInspectRunModel={handleInspectRunModel}
+            onOpenReview={(id) => openReviewForRun(id, "human")}
+            onOpenJudge={(id) => openReviewForRun(id, "judge")}
+          />
+        )}
 
-          {tab === "check" && canOperate && (
-            <CheckStudioView
-              lang={lang}
-              benchmarks={snapshot.benchmarks}
-              environment={snapshot.environment}
-              config={config}
-              query={query}
-              onCompleted={handleCheckCompleted}
-            />
-          )}
+        {tab === "compare" && (
+          <CompareView
+            live={boot.live}
+            candidates={snapshot.compare_candidates}
+            precomputed={snapshot.precomputed_compares}
+            lang={lang}
+          />
+        )}
 
-          {tab === "review" && canOperate && (
-            <ReviewJudgeView
-              runs={snapshot.runs}
-              lang={lang}
-              config={config}
-              initialRunId={reviewTargetRun}
-              initialMode={reviewInitialMode}
-              onSnapshotUpdated={setSnapshot}
-            />
-          )}
+        {tab === "check" && canOperate && (
+          <CheckStudioView
+            lang={lang}
+            benchmarks={snapshot.benchmarks}
+            environment={snapshot.environment}
+            config={config}
+            query={query}
+            onCompleted={handleCheckCompleted}
+          />
+        )}
 
-          {tab === "reference" && (
-            <ReferenceView
-              lang={lang}
-              environment={snapshot.environment}
-              tracks={snapshot.tracks}
-              benchmarks={snapshot.benchmarks}
-            />
-          )}
-        </main>
-      </div>
+        {tab === "review" && canOperate && (
+          <ReviewJudgeView
+            runs={snapshot.runs}
+            lang={lang}
+            config={config}
+            initialRunId={reviewTargetRun}
+            initialMode={reviewInitialMode}
+            onSnapshotUpdated={setSnapshot}
+          />
+        )}
+
+        {tab === "reference" && (
+          <ReferenceView
+            lang={lang}
+            environment={snapshot.environment}
+            tracks={snapshot.tracks}
+            benchmarks={snapshot.benchmarks}
+          />
+        )}
+      </main>
 
       {/* Right-Side Precision Inspector Drawer */}
       <InspectorDrawer

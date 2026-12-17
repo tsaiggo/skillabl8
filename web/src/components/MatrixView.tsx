@@ -1,7 +1,8 @@
-import { Plus, Scale, UserCheck } from "lucide-react";
+import { FlaskConical, Plus, Scale, Search, UserCheck } from "lucide-react";
 import type { Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
 import { TRACK_META, fmtPct, fmtPp, t } from "../i18n";
 import { ActionDot, TrackBadge, TrackIcon, actionTone } from "./Badges";
+import { SkillGateStage } from "./SkillGateStage";
 
 export type ActionFilter = "all" | "keep" | "retire" | "remove" | "review";
 
@@ -35,10 +36,12 @@ export function MatrixView({
   snapshot,
   lang,
   query,
+  onQueryChange,
   filterTrack,
   filterAction,
   selectedKey,
   canOperate,
+  isLanLocked,
   onFilterTrack,
   onFilterAction,
   onSelectCell,
@@ -47,10 +50,12 @@ export function MatrixView({
   snapshot: WorkbenchSnapshot;
   lang: Language;
   query: string;
+  onQueryChange: (q: string) => void;
   filterTrack: TrackId | "all";
   filterAction: ActionFilter;
   selectedKey: string | null;
   canOperate: boolean;
+  isLanLocked: boolean;
   onFilterTrack: (track: TrackId | "all") => void;
   onFilterAction: (action: ActionFilter) => void;
   onSelectCell: (skill: string, model: string, cell: MatrixCell) => void;
@@ -82,109 +87,106 @@ export function MatrixView({
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
   };
 
-  const telemetry: Array<{
-    id: ActionFilter;
-    label: string;
-    value: number;
-    accent: string;
-    bar: string;
-  }> = [
-    {
-      id: "all",
-      label: t(lang, "kpiEvaluated"),
-      value: totalCells,
-      accent: "text-ink",
-      bar: "bg-ink",
-    },
-    {
-      id: "keep",
-      label: t(lang, "kpiKeep"),
-      value: kpis.keep_cells,
-      accent: "text-good",
-      bar: "bg-good",
-    },
+  const verdictPills: Array<{ id: ActionFilter; label: string; count: number; dot?: string }> = [
+    { id: "all", label: lang === "zh" ? "全部" : "All", count: totalCells },
+    { id: "keep", label: lang === "zh" ? "放行保留" : "Keep", count: kpis.keep_cells, dot: "bg-good" },
     {
       id: "retire",
-      label: t(lang, "kpiRetire"),
-      value: kpis.retire_cells,
-      accent: "text-retire",
-      bar: "bg-retire",
+      label: lang === "zh" ? "已内化退役" : "Retire",
+      count: kpis.retire_cells,
+      dot: "bg-retire",
     },
-    {
-      id: "remove",
-      label: t(lang, "kpiRemove"),
-      value: kpis.remove_cells,
-      accent: "text-bad",
-      bar: "bg-bad",
-    },
-    {
-      id: "review",
-      label: t(lang, "kpiReview"),
-      value: kpis.review_cells,
-      accent: "text-warn",
-      bar: "bg-warn",
-    },
+    { id: "remove", label: lang === "zh" ? "拦截移除" : "Remove", count: kpis.remove_cells, dot: "bg-bad" },
+    { id: "review", label: lang === "zh" ? "待复核" : "Review", count: kpis.review_cells, dot: "bg-warn" },
   ];
 
   return (
-    <div className="space-y-5">
-      {/* Row 1: Unified Hairline Telemetry Strip (No Box-Soup) */}
-      <section className="panel-sheen overflow-hidden rounded-xl border border-border bg-surface">
-        <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-5 sm:divide-y-0">
-          {telemetry.map((item) => {
-            const active = filterAction === item.id;
-            const share =
-              item.id !== "all" && totalCells > 0
-                ? `${Math.round((100 * item.value) / totalCells)}%`
-                : null;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onFilterAction(item.id)}
-                aria-pressed={active}
-                className={`relative px-4 py-3 text-left transition-colors ${
-                  active ? "bg-elevated/90" : "hover:bg-elevated/50"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
-                  <span className="truncate">{item.label}</span>
-                  {share && <span className="font-mono text-[10px] text-ink-subtle">{share}</span>}
-                </div>
-                <div className={`mt-1 font-mono text-2xl font-semibold tracking-tight ${item.accent}`}>
-                  {item.value}
-                </div>
-                {active && <span className={`absolute inset-x-0 bottom-0 h-[2px] ${item.bar}`} />}
-              </button>
-            );
-          })}
+    <div className="space-y-10">
+      {/* Editorial Hero Header (Magpie-inspired clarity & typography) */}
+      <section className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
+        <div className="max-w-2xl space-y-2">
+          <div className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-widest text-good">
+            <span>SKILL ABLATION GATE</span>
+            <span className="text-ink-subtle">·</span>
+            <span className="text-ink-subtle">
+              {kpis.skills_count} SKILLS × {kpis.models_count} MODELS
+            </span>
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-[34px] sm:leading-[1.12]">
+            {lang === "zh" ? (
+              <>
+                哪个 Skill 值得路由到哪个模型？
+                <span className="text-ink-muted"> 过一遍消融闸门就知道。</span>
+              </>
+            ) : (
+              <>
+                Which skills still earn their place?
+                <span className="text-ink-muted"> Test every route before loading.</span>
+              </>
+            )}
+          </h1>
+          <p className="text-[13.5px] leading-relaxed text-ink-muted">
+            {lang === "zh"
+              ? "每一条链路都基于真实 Baseline vs Enabled 隔离对照与读取校验：有显著增益才放行，已被新模型内化则建议退役，触发退化直接拦截。"
+              : "Every link reflects verified Baseline vs Enabled ablation trials: proven gains route through, internalized skills retire cleanly, regressions are blocked at the gate."}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          {canOperate ? (
+            <button
+              type="button"
+              onClick={onGoCheck}
+              className="inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-xs font-semibold text-surface transition-opacity hover:opacity-88"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              <span>{lang === "zh" ? "发起新评测" : "Run a Check"}</span>
+            </button>
+          ) : isLanLocked ? (
+            <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 font-mono text-xs">
+              <span className="text-good">
+                <strong>{kpis.keep_cells}</strong> {lang === "zh" ? "保留" : "keep"}
+              </span>
+              <span className="text-border-strong">/</span>
+              <span className="text-retire">
+                <strong>{kpis.retire_cells}</strong> {lang === "zh" ? "退役" : "retire"}
+              </span>
+              <span className="text-border-strong">/</span>
+              <span className="text-bad">
+                <strong>{kpis.remove_cells}</strong> {lang === "zh" ? "移除" : "remove"}
+              </span>
+            </div>
+          ) : null}
         </div>
       </section>
 
-      {/* Row 2: Unified 6-Track Analytical Ribbon */}
+      {/* THE SHOWPIECE: Magpie-style Interactive Skill -> Gate -> Model Animated Pipeline */}
+      <SkillGateStage snapshot={snapshot} lang={lang} onSelectCell={onSelectCell} />
+
+      {/* Section 2: Six-Track Internalization Observatory */}
       {snapshot.track_summary.length > 0 && (
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-baseline gap-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                {t(lang, "tracksHeading")}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-ink-subtle">
+                {lang === "zh" ? "SIX TRACKS · 内化速率分轨" : "SIX EVALUATION TRACKS"}
+              </p>
+              <h2 className="mt-0.5 text-lg font-bold tracking-tight text-ink">
+                {lang === "zh" ? "六大能力赛道真实增益" : "Lift across six capability tracks"}
               </h2>
-              <span className="hidden text-[11px] text-ink-subtle sm:inline">
-                {t(lang, "tracksSub")}
-              </span>
             </div>
             {filterTrack !== "all" && (
               <button
                 type="button"
                 onClick={() => onFilterTrack("all")}
-                className="font-mono text-[11px] text-good hover:underline"
+                className="font-mono text-xs text-good hover:underline"
               >
                 {t(lang, "allTracks")} ({snapshot.skills.length})
               </button>
             )}
           </div>
 
-          <div className="track-strip panel-sheen grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
+          <div className="track-strip panel-sheen grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
             {snapshot.track_summary.map((track) => {
               const meta = TRACK_META[track.id];
               const active = filterTrack === track.id;
@@ -195,12 +197,12 @@ export function MatrixView({
                   type="button"
                   onClick={() => onFilterTrack(active ? "all" : track.id)}
                   aria-pressed={active}
-                  className={`group relative flex flex-col justify-between px-3.5 py-3 text-left transition-colors ${
-                    active ? "bg-elevated" : "hover:bg-elevated/55"
+                  className={`relative flex flex-col justify-between px-4 py-3.5 text-left transition-colors ${
+                    active ? "bg-elevated" : "hover:bg-elevated/50"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
                       <TrackIcon
                         track={track.id}
                         className={`h-3.5 w-3.5 ${active ? "text-good" : "text-ink-subtle"}`}
@@ -212,9 +214,9 @@ export function MatrixView({
                     </span>
                   </div>
 
-                  <div className="mt-2 flex items-baseline justify-between gap-1">
+                  <div className="mt-2.5 flex items-baseline justify-between gap-1">
                     <span
-                      className={`font-mono text-base font-semibold tracking-tight ${
+                      className={`font-mono text-base font-bold tracking-tight ${
                         (track.avg_delta ?? 0) > 0
                           ? "text-good"
                           : (track.avg_delta ?? 0) < 0
@@ -229,7 +231,6 @@ export function MatrixView({
                     </span>
                   </div>
 
-                  {/* Crisp 3px segmented decision distribution bar */}
                   <div className="mt-2.5 flex h-[3px] gap-[1px] overflow-hidden rounded-full bg-surface-2">
                     {track.keep_cells > 0 && (
                       <div
@@ -264,39 +265,59 @@ export function MatrixView({
         </section>
       )}
 
-      {/* Row 3: Hero Flush Skill x Model Heatmap Matrix */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+      {/* Section 3: Full Skill x Model Heatmap Matrix */}
+      <section className="space-y-3.5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-ink-subtle">
+              DECISION MATRIX
+            </p>
+            <h2 className="mt-0.5 text-lg font-bold tracking-tight text-ink">
               {t(lang, "matrixHeading")}
             </h2>
-            <span className="hidden text-[11px] text-ink-subtle sm:inline">
-              {t(lang, "matrixSub")}
-            </span>
           </div>
-          <div className="flex items-center gap-3 text-[11px] text-ink-subtle">
-            <span className="inline-flex items-center gap-1">
-              <i className="h-2 w-2 rounded-full bg-good" />
-              {lang === "zh" ? "保留" : "Keep"}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <i className="h-2 w-2 rounded-full bg-retire" />
-              {lang === "zh" ? "退役" : "Retire"}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <i className="h-2 w-2 rounded-full bg-bad" />
-              {lang === "zh" ? "移除" : "Remove"}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <i className="h-2 w-2 rounded-full bg-warn" />
-              {lang === "zh" ? "待评" : "Review"}
-            </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Compact segmented verdict filter */}
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-elevated p-1">
+              {verdictPills.map((p) => {
+                const active = filterAction === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onFilterAction(p.id)}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-all ${
+                      active
+                        ? "bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--sb-border)]"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {p.dot && <span className={`h-1.5 w-1.5 rounded-full ${p.dot}`} />}
+                    <span>{p.label}</span>
+                    <span className="font-mono text-[10.5px] text-ink-subtle">{p.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search input scoped right beside matrix controls */}
+            <div className="relative w-48 sm:w-56">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => onQueryChange(e.target.value)}
+                placeholder={t(lang, "searchPlaceholder")}
+                className="w-full rounded-xl border border-border bg-surface py-1.5 pr-2.5 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-border-strong focus:outline-none"
+              />
+            </div>
           </div>
         </div>
 
         {!skills.length || !models.length ? (
-          <div className="rounded-xl border border-dashed border-border-strong bg-surface p-10 text-center">
+          <div className="rounded-2xl border border-dashed border-border-strong bg-surface p-10 text-center">
             <h3 className="text-sm font-semibold text-ink">{t(lang, "noResultsTitle")}</h3>
             <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-ink-muted">
               {t(lang, "noResultsDesc")}
@@ -315,7 +336,7 @@ export function MatrixView({
             )}
           </div>
         ) : (
-          <div className="panel-sheen overflow-x-auto rounded-xl border border-border bg-surface">
+          <div className="panel-sheen overflow-x-auto rounded-2xl border border-border bg-surface">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-border bg-elevated/60">
@@ -327,7 +348,7 @@ export function MatrixView({
                     return (
                       <th
                         key={model}
-                        className="min-w-[195px] border-r border-border px-4 py-2.5 last:border-r-0"
+                        className="min-w-[195px] border-r border-border px-4 py-3 last:border-r-0"
                       >
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="font-mono text-xs font-semibold text-ink">{model}</span>
@@ -399,7 +420,6 @@ export function MatrixView({
                                   : "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-good focus-visible:outline-none"
                               }`}
                             >
-                              {/* Top line: Hero tabular delta + quiet semantic dot */}
                               <div className="flex items-baseline justify-between gap-2">
                                 <span
                                   className={`font-mono text-[15px] font-semibold tracking-tight ${
@@ -415,7 +435,6 @@ export function MatrixView({
                                 <ActionDot action={cell.action} lang={lang} />
                               </div>
 
-                              {/* Middle: Inline Before -> After Slope Track */}
                               <div className="mt-2.5 flex items-center gap-2">
                                 <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2/90">
                                   <div
@@ -434,7 +453,6 @@ export function MatrixView({
                                 </span>
                               </div>
 
-                              {/* Bottom: Micro telemetry */}
                               <div className="mt-2 flex items-center justify-between gap-2 font-mono text-[10px] text-ink-subtle">
                                 <span>
                                   {readPct != null ? `read ${readPct}%` : cell.effect}
