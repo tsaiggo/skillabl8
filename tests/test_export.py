@@ -92,6 +92,9 @@ def test_export_includes_only_shareable_decision_fields(demo: Report, tmp_path: 
         "verified_reads": 3,
         "unknown_reads": 2,
         "not_observed_reads": 1,
+        "confidence": "low",
+        "evidence_basis": "objective",
+        "partial_reads": 0,
         "model_delivery": "unknown",
         "target_pairs": 6,
     }

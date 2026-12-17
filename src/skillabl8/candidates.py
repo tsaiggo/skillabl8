@@ -5,12 +5,13 @@ import re
 import stat
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from http.client import HTTPException, HTTPSConnection
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
+from .author_source import valid_dataset_name
 from .skills import Skill, resolve_skill
 
 _MAX_DOWNLOAD = 16 * 1024 * 1024
@@ -69,51 +70,101 @@ def _download(path: str) -> bytes:
     return data
 
 
-def _stage(archive: zipfile.ZipFile, subdir: list[str], root: Path) -> None:
+def _check_type(entry: zipfile.ZipInfo) -> None:
+    kind = stat.S_IFMT(entry.external_attr >> 16)
+    expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+    if kind not in (0, expected):
+        raise ValueError("Link or special file in GitHub skill")
+
+
+def _author_entries(
+    members: dict[PurePosixPath, zipfile.ZipInfo], root: PurePosixPath
+) -> Iterator[PurePosixPath]:
+    """Only include assets beside direct or one-level author manifests."""
+    manifests = {
+        path
+        for path in members
+        if path.name == "evals.json"
+        and (
+            path.parent == root
+            or (path.parent.parent == root and valid_dataset_name(path.parent.name))
+        )
+    }
+    assets = {p.parent / name for p in manifests for name in ("files", "fixtures")}
+    for path, entry in members.items():
+        if not path.is_relative_to(root):
+            continue
+        if not manifests.isdisjoint(path.parents):
+            raise ValueError("Conflicting GitHub evals paths")
+        if path in manifests or path in assets:
+            _check_type(entry)
+            if entry.is_dir() != (path in assets):
+                raise ValueError("Conflicting GitHub evals paths")
+            yield path
+        elif not assets.isdisjoint(path.parents):
+            yield path
+
+
+def _stage(archive: zipfile.ZipFile, subdir: list[str], root: Path) -> Skill:
     entries = archive.infolist()
     if not entries or len(entries) > _MAX_ENTRIES:
         raise ValueError("Empty GitHub archive or too many entries")
     prefix = entries[0].orig_filename.partition("/")[0]
-    size = count = 0
-    has_manifest = False
+    members: dict[PurePosixPath, zipfile.ZipInfo] = {}
     for entry in entries:
         top, *parts = _parts(entry.orig_filename.removesuffix("/"))
         if top != prefix or (not parts and not entry.is_dir()):
             raise ValueError("Expected one GitHub archive root")
-        if parts[: len(subdir)] != subdir:
-            continue
-        mode = entry.external_attr >> 16
-        kind = stat.S_IFMT(mode)
-        expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
-        if kind not in (0, expected):
-            raise ValueError("Link or special file in GitHub skill")
-        if entry.is_dir():
-            continue
-        relative = parts[len(subdir) :]
-        if not relative:
-            raise ValueError("Expected a skill directory in the GitHub repository")
-        if relative == ["SKILL.md"]:
-            has_manifest = True
-            if entry.file_size > 256 * 1024:
+        path = PurePosixPath(*parts)
+        if path in members:
+            raise ValueError("Duplicate or conflicting GitHub archive paths")
+        members[path] = entry
+
+    package = PurePosixPath(*subdir)
+    manifest = package / "SKILL.md"
+    size = count = 0
+
+    def extract(paths: Iterable[PurePosixPath], *, executable: bool) -> None:
+        nonlocal size, count
+        for path in paths:
+            entry = members[path]
+            _check_type(entry)
+            for parent in path.parents:
+                if parent in members:
+                    _check_type(members[parent])
+                    if not members[parent].is_dir():
+                        raise ValueError("Duplicate or conflicting GitHub archive paths")
+            if entry.is_dir():
+                continue
+            if path == package:
+                raise ValueError("Expected a skill directory in the GitHub repository")
+            if path == manifest and entry.file_size > 256 * 1024:
                 raise ValueError("GitHub SKILL.md exceeds 256 KiB")
-        count += 1
-        size += entry.file_size
-        if count > _MAX_FILES or size > _MAX_PACKAGE:
-            raise ValueError("GitHub skill exceeds 512 files or 8 MiB")
-        if entry.flag_bits & 1 or entry.compress_type not in (
-            zipfile.ZIP_STORED,
-            zipfile.ZIP_DEFLATED,
-        ):
-            raise ValueError("Unsupported GitHub archive encoding")
-        # Never extract archive metadata, links, or arbitrary permissions.
-        target = root.joinpath(*relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as output:
-            output.write(archive.read(entry))
-        if mode & 0o111:
-            target.chmod(0o700)
-    if not has_manifest:
+            count += 1
+            size += entry.file_size
+            if count > _MAX_FILES or size > _MAX_PACKAGE:
+                raise ValueError("GitHub skill exceeds 512 files or 8 MiB")
+            if entry.flag_bits & 1 or entry.compress_type not in (
+                zipfile.ZIP_STORED,
+                zipfile.ZIP_DEFLATED,
+            ):
+                raise ValueError("Unsupported GitHub archive encoding")
+            # Never extract archive metadata, links, or arbitrary permissions.
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(archive.read(entry))
+            if executable and (entry.external_attr >> 16) & 0o111:
+                target.chmod(0o700)
+
+    extract((p for p in members if p.is_relative_to(package)), executable=True)
+    if manifest not in members or members[manifest].is_dir():
         raise ValueError("No SKILL.md at this GitHub path. Specify the exact skill directory.")
+    skill = resolve_skill(str(root / package), [])
+    if package.parent.name == "skills":
+        companion = package.parent.parent / "evals" / skill.name
+        extract(_author_entries(members, companion), executable=False)
+    return skill
 
 
 @contextmanager
@@ -132,9 +183,9 @@ def candidate_skill(ref: str) -> Iterator[Skill]:
         root = Path(folder)
         try:
             with zipfile.ZipFile(io.BytesIO(_download(path))) as archive:
-                _stage(archive, subdir, root)
+                skill = _stage(archive, subdir, root)
         except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, UnicodeError) as exc:
             raise ValueError("Invalid GitHub archive") from exc
         except (FileExistsError, NotADirectoryError, IsADirectoryError) as exc:
             raise ValueError("Duplicate or conflicting GitHub archive paths") from exc
-        yield resolve_skill(str(root), [])
+        yield skill

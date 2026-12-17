@@ -352,3 +352,131 @@ def test_real_codex_skill_decisions(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert finding["upgrade"] is None
     assert (skill / "SKILL.md").read_text() == manifest
     assert not list(tmp_path.glob("skillabl8-*"))
+
+
+def test_shared_writing_benchmark_keeps_rubrics_out_of_both_arms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from skillabl8.benchmarks import compose
+
+    name = "abl8-editor-canary"
+    skill = tmp_path / name
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Rewrite prose for clarity.\n---\nKeep it brief.\n"
+    )
+    suite = compose(["writing"])
+    assert suite.benchmark
+    audit, requests = run_stub(
+        tmp_path, monkeypatch, ["audit", str(skill), "--benchmark", "auto", "--run"], name, "cat"
+    )
+    item = audit["skills"][0]
+    assert item["benchmark"]["checksum"] == suite.benchmark.checksum
+    assert len(requests) == 24 and sum(name not in r for r in requests) == 8
+    for rubric in suite.benchmark.rubrics.values():
+        for criterion in rubric.criteria:
+            assert all(json.dumps(criterion)[1:-1] not in r for r in requests)
+    report = Store(tmp_path / "results").report(item["run_id"])
+    scores = report.benchmark_results["gpt-5.4"]["writing"]
+    assert scores.targets.pending_pairs == scores.target_reads.verified == 6
+    assert scores.controls.pending_pairs == scores.control_reads.verified == 2
+    assert report.decisions["gpt-5.4"].action == "review"
+
+
+def test_shared_frontend_benchmark_renders_real_screenshots_and_isolates_rubrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from skillabl8 import judge_provider, visual
+    from skillabl8.author_review import visual_review_path
+    from skillabl8.benchmarks import compose
+
+    try:
+        visual.find_browser()
+    except ValueError:
+        pytest.skip("Requires a local Chromium-family browser")
+
+    name = "abl8-frontend-canary"
+    skill = tmp_path / name
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Design responsive landing pages and web interfaces.\n---\n"
+        "Use clear typography and avoid horizontal overflow.\n"
+    )
+    suite = compose(["frontend"])
+    assert suite.benchmark
+
+    good_html = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<style>*{box-sizing:border-box}body{margin:0;padding:24px;font-family:system-ui;"
+        "background:#faf7f0;color:#14213d}main{max-width:960px;margin:0 auto}</style></head>"
+        "<body><main><h1>Workshop &amp; Notice</h1><p>Proof pickup</p><p>Room 6</p>"
+        "<p>Thursday at 3 pm</p><button>Reserve a seat</button></main></body></html>"
+    )
+    bad_html = (
+        "<!doctype html><html><head><style>body{margin:0}.box{width:920px;height:60px}</style>"
+        "</head><body><div class='box'>Wide fixed layout</div>"
+        "<img src='https://example.invalid/blocked.png'>"
+        "<script>document.body.innerHTML='PWNED';</script></body></html>"
+    )
+
+    audit, requests = run_stub(
+        tmp_path,
+        monkeypatch,
+        ["audit", str(skill), "--benchmark", "auto", "--run"],
+        name,
+        "cat",
+        reply=lambda _m, _msg, enabled: good_html if enabled else bad_html,
+    )
+    item = audit["skills"][0]
+    rid = item["run_id"]
+    assert item["benchmark"]["packs"] == ["frontend"]
+    assert item["benchmark"]["visual"] == 4
+    assert len(requests) == 12 and sum(name not in r for r in requests) == 4
+    for rubric in suite.benchmark.rubrics.values():
+        for criterion in rubric.criteria:
+            assert all(json.dumps(criterion)[1:-1] not in r for r in requests)
+
+    store = Store(tmp_path / "results")
+    sheet = tmp_path / "blind.json"
+    store.report(rid, review_out=sheet)
+    gallery = visual_review_path(sheet)
+    assert sheet.is_file() and gallery.is_file()
+    assert "data:image/png;base64," in gallery.read_text()
+
+    # Exercise real headless Chrome rendering inside visual judge with a stubbed judge API.
+    monkeypatch.setenv("CODEX_API_KEY", "local-only")
+
+    def fake_visual_judge(model, payload, *, timeout):
+        assert len(payload["A"]["images"]) == len(payload["B"]["images"]) == 2
+        res = {}
+        for side in ("A", "B"):
+            ok = all(
+                vp["horizontal_overflow_px"] == 0 and vp["blocked_requests"] == 0
+                for vp in payload[side]["viewports"]
+            )
+            res[side] = [
+                {
+                    "index": i,
+                    "verdict": "pass" if ok else "fail",
+                    "reason": "Checked rendered screenshots and layout diagnostics.",
+                    "evidence": "390px and 1440px screenshots verified."
+                    if ok
+                    else "390px overflow and blocked external request.",
+                }
+                for i in range(1, len(payload["criteria"]) + 1)
+            ]
+        return "vision-stub-2026", res
+
+    monkeypatch.setattr(judge_provider, "evaluate_visual", fake_visual_judge)
+    judged = tmp_path / "visual-judge.json"
+    summary = store.judge(rid).run(
+        "vision-stub", run=True, output=judged, resume=None, max_calls=20, timeout=30
+    )
+    assert summary.status == "complete" and summary.scored_pairs == 4
+    assert summary.visual_pairs == 4 and summary.renderer and "Chrome" in summary.renderer
+    final = store.report(rid, judge_in=judged)
+    scores = final.benchmark_results["gpt-5.4"]["frontend"]
+    assert scores.targets.judged_pairs == 3 and scores.targets.scored.delta == 1
+    assert scores.controls.judged_pairs == 1 and scores.controls.scored.delta == 1
+    assert final.decisions["gpt-5.4"].action == "review"

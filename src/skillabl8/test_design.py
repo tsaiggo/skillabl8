@@ -34,19 +34,29 @@ _DESIGN = re.compile(
 )
 
 
-def _matches(description: str) -> bool:
+_PROPERTY = re.compile(r"property[- ]based test|属性测试|性质测试|基于(?:属性|性质)的测试", re.I)
+
+
+def matches_design(description: str, *, property_only: bool = False) -> bool:
     for clause in re.split(r"[.?!;。；！？\n]", description):
         text = " ".join(clause.split())
-        if _DESIGN.search(text) and not _EXCLUDE.search(text):
+        if (
+            _DESIGN.search(text)
+            and not _EXCLUDE.search(text)
+            and (not property_only or _PROPERTY.search(text))
+        ):
             return True
     return False
 
 
 def test_design_cases(description: str) -> Suite | None:
     """Probe input selection for specified bugs, not test code quality or framework setup."""
-    if not _matches(description):
+    if not matches_design(description):
         return None
-    zh = bool(re.search(r"[\u4e00-\u9fff]", description))
+    return design_suite(bool(re.search(r"[\u4e00-\u9fff]", description)))
+
+
+def design_suite(zh: bool = False) -> Suite:
 
     def case(name: str, en: str, cn: str, inputs: dict[str, JsonValue], failures: str) -> Task:
         request = (

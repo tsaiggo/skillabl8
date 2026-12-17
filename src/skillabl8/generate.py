@@ -27,15 +27,65 @@ class Generated:
 # Keep both the number of trials and the amount of copied example text bounded.
 _MAX_TARGETS = 12
 MAX_MANIFEST_BYTES = 256 * 1024
-_DEPENDENCY = re.compile(
-    r"\b(?:mcp|playwright|puppeteer|selenium|webfetch|browser|ffmpeg|imagegen|oauth)\b"
-    r"|mcp__|\bapi[ _-]?key\b|\bexternal (?:api|service)|\bscripts/[\w./-]+"
-    r"|\b[\w]+-cli\b|\b(?:requires?|needs?)\s+(?:authentication|credentials|login)\b"
-    r"|\b(?:requires?|uses?|run|call|invoke)\b[^\n.]{0,36}\b(?:cli|api|sdk|server|plugin)\b"
-    r"|\b(?:fetch|download|scrape|visit|call)\b[^\n.]{0,40}(?:https?://|websites?|urls?)"
-    r"|浏览器|外部服务|调用接口|命令行工具|依赖插件|联网查询|调用\s*api",
-    re.I,
+_DEPENDENCY_CATEGORIES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("mcp_tool", re.compile(r"\bmcp\b|mcp__|依赖插件", re.I)),
+    (
+        "credentials",
+        re.compile(
+            r"\bapi[ _-]?key\b|\boauth\b|\b(?:requires?|needs?)\s+(?:authentication|credentials|login)\b",
+            re.I,
+        ),
+    ),
+    (
+        "browser_automation",
+        re.compile(
+            r"\b(?:playwright|puppeteer|selenium|webfetch)\b"
+            r"|\b(?:open|launch|control|automate|navigate|drive|use)\b[^\n.]{0,24}\bbrowser\b"
+            r"|\bbrowser (?:tool|automation|extension|plugin|driver)\b"
+            r"|(?:通过|启动|操作|控制|打开)浏览器",
+            re.I,
+        ),
+    ),
+    (
+        "external_service",
+        re.compile(
+            r"\bexternal (?:api|service)\b"
+            r"|\b(?:fetch|download|scrape|visit|call)\b[^\n.]{0,40}(?:https?://|websites?|urls?)"
+            r"|外部(?:服务|系统)|调用接口|联网查询|调用\s*api",
+            re.I,
+        ),
+    ),
+    (
+        "local_scripts",
+        re.compile(r"\bscripts/[\w./-]+|\b(?:ffmpeg|imagegen)\b", re.I),
+    ),
+    (
+        "external_cli",
+        re.compile(
+            r"\b[\w]+-cli\b"
+            r"|\b(?:requires?|uses?|run|call|invoke)\b[^\n.]{0,36}\b(?:cli|api|sdk|server|plugin)\b"
+            r"|命令行工具",
+            re.I,
+        ),
+    ),
 )
+_NEGATED_DEP = re.compile(r"\s*(?:no\b|does not require\b|without\b|avoid\b|无需|不需要)", re.I)
+
+
+def detect_dependencies(skill: Skill) -> list[str]:
+    """Return structured risk/dependency tags inferred from SKILL.md without leaking prose."""
+    try:
+        metadata, body = _manifest(skill)
+    except ValueError:
+        return []
+    clauses = re.split(r"[.\n。!！,，;；]", metadata + body)
+    found: list[str] = []
+    for tag, pattern in _DEPENDENCY_CATEGORIES:
+        if any(pattern.search(c) and not _NEGATED_DEP.match(c) for c in clauses):
+            found.append(tag)
+    return found
+
+
 _CSV_TO_JSON = re.compile(
     r"^(?:(?:converts?|transforms?|parses?|turns?)\s+|把|将|转换)?\s*"
     r"csv\s*(?:files?|tables?|data|表格|文件|数据)?\s*"
@@ -216,10 +266,30 @@ def replayed_targets(skill: Skill, suite: Suite) -> list[str]:
         key(blocks[i + 1]) for i in range(1, len(blocks), 2) if blocks[i].casefold() in _INPUT
     )
     inputs.discard("")
-    if not inputs:
+    # Free-form worked examples often have no Input label. Only look for long,
+    # structured generated exercises here, never arbitrary short substrings.
+    manifest = (
+        _input_key(skill.description + "\n" + body) if suite.generation or suite.benchmark else ""
+    )
+    if not inputs and not manifest:
         return []
 
     def matches(task: Task) -> bool:
+        if manifest:
+            if _input_key(task.prompt) in manifest:
+                return True
+            profile = (
+                suite.generation.profile
+                if suite.generation
+                else (suite.benchmark.assignments.get(task.id) if suite.benchmark else None)
+            )
+            if profile == "csv":
+                _, _, rows = task.prompt.partition("\n\n")
+                if rows and _input_key(rows) in manifest:
+                    return True
+            if profile == "property":
+                if _input_key(task.prompt.partition("\nA. ")[0]) in manifest:
+                    return True
         # Match full values, not substrings such as '10' inside '210'. A new
         # wrapper, control, ID or answer does not make a documented input novel.
         for line in task.prompt.splitlines():
@@ -231,7 +301,16 @@ def replayed_targets(skill: Skill, suite: Suite) -> list[str]:
             key(block) in inputs for block in task.prompt.split("\n\n")
         )
 
-    return [task.id for task in suite.tasks if task.kind == "target" and matches(task)]
+    rubrics = suite.all_rubrics
+    return [
+        task.id
+        for task in suite.tasks
+        if (
+            task.kind == "target"
+            or (task.kind == "qualitative" and task.id in rubrics and not rubrics[task.id].control)
+        )
+        and matches(task)
+    ]
 
 
 def _reference(output: str) -> Expectations:
@@ -311,27 +390,30 @@ def _manifest(skill: Skill) -> tuple[str, str]:
     return re.sub(r"(?m)^name:.*$", "", front[1]), text[front.end() :]
 
 
-def generate(skill: Skill) -> Generated:
+def generate(
+    skill: Skill,
+    *,
+    independent: bool = False,
+    profile: str | None = None,
+    allow_external: bool = False,
+) -> Generated:
     """Read only SKILL.md. All diagnostic messages are safe to include in shared reports."""
     try:
         metadata, body = _manifest(skill)
     except ValueError as exc:
         return Generated(None, "unsupported", str(exc))
-    clauses = re.split(r"[.\n。!！,，;；]", metadata + body)
-    if any(
-        _DEPENDENCY.search(clause)
-        and not re.match(r"\s*(?:no\b|does not require\b|无需|不需要)", clause, re.I)
-        for clause in clauses
-    ):
+    deps = detect_dependencies(skill)
+    if deps and not allow_external:
         return Generated(
             None,
             "unsupported",
-            "Possible tool, service or credential dependency. Verify it in a dedicated environment.",
+            f"Possible external or tool dependency ({', '.join(deps)}). "
+            "Verify it in a dedicated environment or opt in with --allow-external.",
         )
     zh = bool(re.search(r"[\u4e00-\u9fff]", skill.description))
     examples, mappings = _documented(skill.description, body)
     source, pairs = ("examples", examples) if examples else ("mapping", mappings)
-    if _CSV_TO_JSON.search(skill.description):
+    if profile in (None, "csv") and _CSV_TO_JSON.search(skill.description):
         if _csv_conflict(skill.description, body, pairs):
             return Generated(
                 None,
@@ -339,20 +421,22 @@ def generate(skill: Skill) -> Generated:
                 "The built-in CSV suite expects header keys and string values in an array of "
                 "objects. Supply a suite for this skill's conversion rules.",
             )
-        if not pairs:
+        if independent or not pairs:
             return Generated(
                 _csv_suite(zh),
                 "conversion",
                 "Synthetic CSV to JSON checks use string fields and a header row. "
                 "Review these assumptions.",
             )
-    if not pairs and not _OPEN_ENDED.search(skill.description):
+    if (independent or not pairs) and not _OPEN_ENDED.search(skill.description):
         title = re.search(r"^# +(.{1,120})$", body, re.M)
         purpose = skill.description + ("\n" + title[1] if title else "")
         for label, probe, reason in _PROBES:
+            if profile and label != profile:
+                continue
             if suite := probe(purpose):
                 return Generated(suite, label, reason + " Review the fit before running.")
-    if not pairs or _OPEN_ENDED.search(skill.description):
+    if independent or not pairs or _OPEN_ENDED.search(skill.description):
         return Generated(
             None,
             "needs_suite",

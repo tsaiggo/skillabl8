@@ -76,8 +76,8 @@ h2 { font-size:16px; font-weight:650; letter-spacing:-.35px; overflow-wrap:anywh
 .change,.verdict,.tile { color:color-mix(in srgb,var(--accent-color) 72%,var(--ink)) }
 .change { font-size:13px; font-weight:700 }
 .note { margin-top:7px }
-#guidance { margin-bottom:22px }
-#guidance h2 { margin-bottom:8px }
+#guidance,#author,#benchmark,#judge,#review { margin-bottom:22px; overflow-wrap:anywhere }
+#guidance h2,#author h2,#benchmark h2 { margin-bottom:8px }
 .decision { padding:12px 14px; background:var(--soft); border-radius:7px; overflow-wrap:anywhere; break-inside:avoid }
 .decision + .decision { margin-top:6px }
 .decision .row { justify-content:flex-start; gap:4px 8px }
@@ -158,18 +158,31 @@ dt { margin-top:8px }
     <div class="row"><span class="tag demo" id="demo" hidden>Demo · synthetic</span><span id="stamp" class="meta"></span></div>
   </header>
   <div class="row title"><h1 id="name"></h1><div class="stat" id="totals"></div></div>
+  <p class="note" id="generation" hidden></p>
+  <section id="benchmark" hidden>
+    <h2>Shared benchmarks</h2>
+    <div id="benchmarkModels"></div>
+    <p class="note" id="benchmarkNote"></p>
+  </section>
+  <section id="author" hidden>
+    <h2>Author cases</h2>
+    <div id="authorModels"></div>
+    <p class="note" id="authorNote"></p>
+  </section>
+  <section id="judge" class="decision" hidden></section>
+  <p class="note" id="review" hidden></p>
   <section id="guidance" aria-labelledby="question" hidden>
     <h2 id="question"></h2>
     <div id="decisions"></div>
     <p class="note">Recommendations apply only to the tested models and tasks. Nothing was installed or removed.</p>
   </section>
-  <section aria-label="Model comparison">
-    <div class="row"><h2>Model comparison</h2><div class="filters" id="metrics" role="group" aria-label="Chart metric"></div></div>
+  <section id="comparison" aria-label="Model comparison" hidden>
+    <div class="row"><h2 id="comparisonTitle">Model comparison</h2><div class="filters" id="metrics" role="group" aria-label="Chart metric"></div></div>
     <div class="key"><span><i></i>Baseline</span><span><i></i>Skill enabled</span></div>
     <div id="plot" class="plot"></div>
     <p class="note" id="plotNote"></p>
   </section>
-  <section id="focus" aria-label="Selected model" aria-live="polite">
+  <section id="focus" aria-label="Selected model" aria-live="polite" hidden>
     <div class="row">
       <div class="row"><h2 id="selected"></h2><span class="tag verdict" id="verdict"></span></div>
       <span class="stat" id="evidence"></span>
@@ -186,13 +199,13 @@ dt { margin-top:8px }
     </div>
     <p id="reason" class="note"></p>
   </section>
-  <section aria-label="Task matrix">
+  <section id="matrixSection" aria-label="Task matrix" hidden>
     <div class="row">
       <h2>Task matrix</h2>
       <div class="control">
         <div class="filters" id="cells" role="group" aria-label="Task values"></div>
         <select id="filter" aria-label="Filter tasks by outcome on the selected model">
-          <option value="all">All tasks</option><option value="up">Improved</option>
+          <option id="scope" value="all">All tasks</option><option value="up">Improved</option>
           <option value="down">Regressed</option><option value="flat">Tied</option>
           <option value="missing">Incomplete</option>
         </select>
@@ -207,8 +220,8 @@ dt { margin-top:8px }
   <details>
     <summary>Method and run details</summary>
     <p>Each task has equal weight. Pass rates use complete pairs only. A positive change means more passes with the skill. Changes are in percentage points (pp). A dash marks missing measurements or an undefined relative change. An asterisk marks an incomplete task.</p>
-    <p>The verdict uses a two-sided exact sign test on task directions, excluding ties. A directional result requires p &lt; 0.05, complete pairs and agreement with the mean change. The test measures skill availability. A verified read alone cannot establish that the agent relied on the skill.</p>
-    <p id="decisionMethod" hidden>New cases exclude examples supplied by the skill. Recommendations and upgrade changes use these targets only. Verified reads confirm process output. They cannot prove what the model received or used. Token and time changes are averages per trial across complete pairs, including controls. The charts below the recommendations cover all tasks.</p>
+    <p id="verdictMethod" hidden>The verdict uses a two-sided exact sign test on task directions, excluding ties. A directional result requires p &lt; 0.05, complete pairs and agreement with the mean change. The test measures skill availability. A verified read alone cannot establish that the agent relied on the skill.</p>
+    <p id="decisionMethod" hidden>New cases exclude examples supplied by the skill. Recommendations and upgrade changes use independent automatic targets only. Verified reads confirm process output. They cannot prove what the model received or used. Token and time changes are averages per trial across complete pairs, including controls.</p>
     <dl id="run"></dl>
   </details>
 </main>
@@ -218,6 +231,9 @@ dt { margin-top:8px }
 const get = id => document.getElementById(id);
 const report = JSON.parse(get("data").textContent);
 const models = report.models;
+const hasCharts = !report.author?.only && report.benchmark?.automatic !== 0 &&
+  models.every(model => Object.hasOwn(report.metrics, model) && Object.hasOwn(report.summaries, model));
+const scope = report.benchmark?.qualitative ? "Automatic tasks" : "All tasks";
 const fields = {
   rate: "Pass rate", elapsed_ms: "Time", input_tokens: "Tokens in", output_tokens: "Tokens out"
 };
@@ -257,9 +273,112 @@ function tone(x) {
   return x == null ? "missing" : x > 0 ? "up" : x < 0 ? "down" : "flat";
 }
 
+function drawCases() {
+  let pending = 0;
+  function scores(parent, label, r) {
+    if (!r.scored && !r.pending && !r.incomplete) {
+      parent.append(element("p", "No " + label.toLowerCase() + " in this pack.", "note"));
+      return;
+    }
+    pending += r.pending;
+    const row = element("div", null, "row");
+    row.append(element("strong", label), element("span", r.scored ?
+      "Baseline " + value(r.baseline,"rate") + " → Enabled " + value(r.enabled,"rate") :
+      r.pending ? "Awaiting scores" : "No scores"));
+    const stats = r.scored + " scored pairs · " + r.reviewed + " human graded · " +
+      r.judged + " LLM graded · " + r.pending + " awaiting review · " + r.incomplete + " incomplete";
+    parent.append(row, element("p", stats));
+    if (r.reads) {
+      const reads = r.reads;
+      parent.append(element("p", "Enabled process reads · " + reads.verified + " verified · " +
+        reads.not_observed + " not observed · " + reads.unknown + " unknown", "note"));
+    }
+  }
+  const b = report.benchmark;
+  if (b) {
+    get("benchmark").hidden = false;
+    get("run").append(element("dt", "Benchmark SHA-256"), element("dd", b.checksum));
+    const qual = b.visual ? b.qualitative + " qualitative (" + b.visual + " visual)" : b.qualitative + " qualitative";
+    const note = b.packs.join(", ") + " · v" + b.version + " · " + b.automatic + " automatic · " + qual +
+      " · " + b.evaluators.join(", ") + ". ";
+    get("benchmarkNote").textContent = note + (b.qualitative ?
+      (hasCharts ? "Charts cover automatic tasks only. " : "Review only. ") +
+      "Qualitative scores do not count toward recommendations. " +
+      "Read counts cover completed pairs, including those awaiting review. " +
+      "A verified process read cannot establish model use." : "");
+    for (const [model, packs] of Object.entries(b.models)) {
+      for (const [pack, result] of Object.entries(packs)) {
+        const section = element("div", null, "decision");
+        section.append(element("h2", model + " · " + pack));
+        scores(section, "Targets", result.targets);
+        scores(section, "Controls", result.controls);
+        get("benchmarkModels").append(section);
+      }
+    }
+  }
+  const author = report.author;
+  if (author) {
+    get("author").hidden = false;
+    get("authorNote").textContent = author.automatic + " automatic · " + author.manual +
+      " open-ended · " + author.skipped + " skipped. Generator declared for " + author.generators_known +
+      " cases · " + author.tune + " tune · " + author.holdout + " holdout. " +
+      "Author cases do not count toward recommendations. " +
+      (hasCharts ? "Charts cover independent automatic tasks and controls." :
+        "Review only. Add independent automatic cases before deciding.");
+    for (const [model, r] of Object.entries(author.models)) {
+      const section = element("div", null, "decision");
+      scores(section, model, r);
+      if (r.overlap) section.append(element("strong","Same model for author cases and evaluation."));
+      get("authorModels").append(section);
+    }
+  }
+  const judge = report.judge;
+  if (judge) {
+    const section = get("judge");
+    section.hidden = false;
+    const name = judge.resolved_model && judge.resolved_model !== judge.model ?
+      judge.model + " → " + judge.resolved_model : judge.model;
+    section.append(element("strong", "LLM Judge · " + name + " · " + judge.status));
+    if (judge.visual_pairs) {
+      section.append(element("p", judge.visual_pairs + " visual pair" + (judge.visual_pairs === 1 ? "" : "s") +
+        (judge.renderer ? " · Renderer " + judge.renderer : "")));
+    }
+    section.append(element("p", judge.calls + " requests attempted · " + judge.reused_calls +
+      " reused · " + judge.scored_pairs + " scored pairs · " + judge.pending_pairs +
+      " pending · " + judge.uncertain_pairs + " uncertain · " + judge.disagreements + " conflicts"));
+    if (judge.error) section.append(element("p", "Judging stopped · " + judge.error));
+    if (judge.overlaps.length) section.append(element("p",
+      "Same model for judging and evaluation · " + judge.overlaps.join(", ")));
+    if (judge.generator_overlap) section.append(element("p",
+      "Same model for judging and author case generation."));
+    if (author && judge.generator_overlap == null) section.append(element("p",
+      "Some author case generators are unknown."));
+  }
+  if (pending && report.status === "complete") {
+    const review = get("review");
+    review.hidden = false;
+    review.append("For blind review, run ",
+      element("code", "skillabl8 report " + report.id + " --review-out review.json"),
+      ". To preview model judging, run ", element("code", "skillabl8 judge " + report.id + " -m MODEL"), ".");
+  }
+}
+
 function drawGuidance() {
+  if (!hasCharts) return;
+  const g = report.generation;
+  if (g) {
+    const source = g.resolved && g.resolved !== g.model ? g.model + " → " + g.resolved : g.model || "local";
+    const note = get("generation");
+    note.textContent = "Generator " + source + " · Seed " + g.seed + " · " + g.oracle +
+      " · " + g.families + " scenario families · One vote per family. ";
+    if (g.overlap.length) {
+      note.append(element("strong", "Same model for generation and evaluation (" +
+        g.overlap.join(", ") + "). Review only. Retest with independent cases."));
+    }
+    note.hidden = false;
+  }
   if (report.agent === "demo" || !report.decisions) return;
-  const actionColor = {install:"up", keep:"up", review:"missing", skip:"missing", remove:"down"};
+  const actionColor = {install:"up", keep:"up", retire:"flat", review:"missing", skip:"missing", remove:"down"};
   const points = delta => signed(delta == null ? null : delta * 100, " pp");
   function add(name, decision, metrics) {
     const section = element("div", null, "decision");
@@ -376,7 +495,7 @@ function drawPlot() {
 function drawFocus() {
   const s = report.summaries[selected];
   get("selected").textContent = selected;
-  get("verdict").textContent = get("guidance").hidden ? s.verdict : "All tasks · " + s.verdict;
+  get("verdict").textContent = get("guidance").hidden ? s.verdict : scope + " · " + s.verdict;
   get("verdict").className = "tag verdict " +
     ({beneficial:"up", harmful:"down", inconclusive:"missing"})[s.verdict];
   const p = s.p_value == null ? "—" : +s.p_value.toPrecision(6);
@@ -454,7 +573,7 @@ function drawMatrix() {
     }
   }
   get("empty").hidden = !!body.rows.length;
-  get("context").textContent = (filter === "all" ? "All tasks" : "Filtered by " + selected) +
+  get("context").textContent = (filter === "all" ? scope : "Filtered by " + selected) +
     " · " + (cells === "delta" ? "Pass rate change in pp" : "Baseline → enabled, passes / pairs") +
     (report.status === "complete" ? "" : " · * Incomplete pairs");
 }
@@ -484,9 +603,15 @@ controls("metrics", fields, metric, key => {
 });
 controls("cells", {delta:"Change",passes:"Passes"}, cells, key => { cells = key; drawMatrix(); });
 get("filter").addEventListener("change",drawMatrix);
+drawCases();
 drawGuidance();
-drawPlot();
-selectModel(selected);
+if (hasCharts) {
+  for (const id of ["comparison", "focus", "matrixSection", "verdictMethod"]) get(id).hidden = false;
+  get("scope").textContent = scope;
+  if (report.benchmark?.qualitative) get("comparisonTitle").textContent = "Model comparison · Automatic tasks";
+  drawPlot();
+  selectModel(selected);
+}
 </script>
 </body>
 </html>

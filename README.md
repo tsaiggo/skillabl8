@@ -67,6 +67,60 @@ This downloads a temporary archive and creates a suite without calling a model. 
 
 [Review and pin the candidate](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#try-before-installing) with `--sha256` and reuse your cases with `--suite routing.json`. Only run trusted skills and tasks.
 
+## Can two writing skills take the same test?
+
+**Unreleased.** From the repository root, preview the public cases and replace the example paths with two local skills. These commands make no model calls.
+
+```sh
+uv run skillabl8 benchmarks --show writing
+uv run skillabl8 audit ./editor-a ./editor-b --benchmark writing --save-plan editors.json
+```
+
+Both skills get the same six editing tasks and two controls. Can each one make a repair email clearer **without promising a repair by Friday**? Can it leave a transcript alone? Each skill runs separately against a no-skill baseline. Review the answers blind by hand or with an optional model judge. These ratings inform your choice and keep the automatic recommendation at **review**.
+
+- **Multi-agent & multi-vendor (`--agent`, `--provider`).** Test with Codex CLI (`--agent codex`, default), Claude Code (`--agent claude`), or direct HTTPS APIs (`--agent api`) across OpenAI, Anthropic (`anthropic:...`), Gemini (`gemini:...`), and OpenAI-compatible gateways (`--provider openai-compat --base-url ...`). Judge and generator models also support cross-family vendors and `--retries`.
+- **Two-stage blind universal synthesis (`generate --universal`).** Synthesize frozen target/control blind-rubric suites (text or visual) for **any** skill: Stage 1 locally strips `SKILL.md` rules, checklists, and examples into an inspectable `CapabilityBrief` (`--save-brief` / `--brief`); Stage 2 synthesizes independent tasks and outcome-based criteria from ONLY that brief, enforces anti-leakage checks, and plugs directly into `try`, `audit`, `report --review-out`, and cross-family `judge`.
+- **Skill iteration diffing (`compare`).** Compare `v1 → v2` of your skill head-to-head on the same suite (`skillabl8 compare ./v1 ./v2 --suite cases.json -m MODEL --run`) using randomized **3-arm shared-baseline triplets** (25% cheaper than running baseline twice) or offline across saved runs (`compare --from-run RUN_V1 --to-run RUN_V2 --html diff.html`), emitting `ship_v2`, `keep_v1`, `retire_both`, or `review` with per-task transitions, trigger-read deltas, and cost changes.
+- **Four-state decisions & internalization (`retire`).** In addition to `install`/`keep`, `remove`, and `review`, SkillAbl8 reports `retire` (with `confidence` and `evidence_basis`) when a model already passes ≥85% of targets at baseline with verified reads and no lift—flagging skills the new model has internalized. Calibrated human reviews and non-overlapping cross-family LLM judges can emit confidence-labeled decisions for shared qualitative/visual packs and universal blind suites.
+- **External benchmark importers (`import`).** Convert SkillsBench directories, Tessl `evals.json` / `tasks.yaml`, or JSONL evals into cryptographically frozen SkillAbl8 suites (`skillabl8 import ./dataset -o suite.json`).
+- **Layer 2 opt-in sandbox (`--sandbox docker|local`).** Run declarative `expect.command` test/build checks (`pytest`, `npm test`, or compiled frontend `capture_html`) inside a hardened, network-disabled Docker container (or sanitized local fallback), keeping offline report verification deterministic. Check availability with `skillabl8 sandbox`.
+- **Local Web Workbench & static leaderboard (`ui`).** Launch a loopback-only Web workbench (`skillabl8 ui`) with a **Skill × Model Matrix**, run inspector, live `v1 → v2` comparator, and interactive text/visual Blind Review Studio—or export a privacy-safe standalone static HTML leaderboard (`skillabl8 ui --export site.html`).
+- **Resilience & opt-in dependencies.** Use `--resume RUN_ID` on `eval`, `--retries N` for transient 429/5xx/timeouts, `--max-tokens N` to cap spend, and `--allow-external` to explicitly opt into testing a skill with detected external/tool dependencies on a reviewed suite. Visual rendering uses isolated CDP pipes on macOS/Linux and loopback WebSocket CDP on Windows.
+
+[Choose and combine benchmarks](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#shared-benchmarks) for local checks, text blind review, or local headless Chromium visual review (`frontend` at 390 px and 1440 px).
+
+## Generate independent cases
+
+**Unreleased.** Run from the repository root with `uv run`. Replace `./csv-helper` with a local skill that converts CSV to JSON while preserving strings.
+
+```sh
+uv run skillabl8 generate ./csv-helper --seed 42 -o cases.json
+uv run skillabl8 audit ./csv-helper --suite cases.json --save-plan audit.json
+```
+
+Both steps run locally without a model. SkillAbl8 builds the answer key from structured records, then writes the CSV that both arms receive. Freeze the suite once and reuse it across models. If you opt into model-assisted generation and test the same model, its scores remain visible but its action is **review**. [Supported skills, scenario families and model overlap](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#generate-independent-cases).
+
+## Try the author's own cases
+
+**Unreleased.** From the repository root, point these commands at a local skill with an `evals.json` file.
+
+```sh
+uv run skillabl8 scan ./my-skill --json
+uv run skillabl8 try ./my-skill --author-evals --save-suite author.json
+```
+
+`scan`, `try` and `audit` summarize available cases without adding trials. Here `--author-evals` saves only the author's cases for review. Their scores show how the skill handles its own examples. Installation and removal advice depends on independent cases. [Run a two-case example, grade answers blind and combine both sources](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#author-evals).
+
+### Optional LLM judge
+
+After a run with open-ended writing, frontend visual, or author cases, set `RUN_ID` to the completed run and `JUDGE_MODEL` to the judge's model ID. Preview the number of calls locally.
+
+```sh
+uv run skillabl8 judge "$RUN_ID" -m "$JUDGE_MODEL" --json
+```
+
+[Live judging](https://github.com/tsaiggo/skillabl8/blob/main/docs/guide.md#optional-llm-judge) may incur charges. The judge sees both answers twice, in opposite orders. Uncertainty or disagreement leaves the pair for review. Judge scores never change installation or removal advice.
+
 ## Which installed skills still help?
 
 Start with an inventory, then replace `./my-skill` with the directory of a skill you want to test.

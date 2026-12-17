@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>SkillAbl8 · Evaluation Workbench</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#15242b,#e4eff3);
+  --sub: light-dark(#546875,#a1b4c2);
+  --line: light-dark(#d6dfe2,#33424d);
+  --paper: light-dark(#ffffff,#11181e);
+  --panel: light-dark(#f7f9fa,#18222a);
+  --soft: light-dark(#edf2f5,#22303a);
+  --positive: light-dark(#008963,#43dfb2);
+  --negative: light-dark(#db4b35,#ff846d);
+  --attention: light-dark(#b96d08,#f7b554);
+  --accent: light-dark(#0284c7,#38bdf8);
+  --mono: "SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+* { box-sizing:border-box }
+body { margin:0; background:var(--paper); color:var(--ink); font:14px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif; font-variant-numeric:tabular-nums }
+.wrap { max-width:1240px; margin:0 auto; padding:0 20px 48px }
+header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:16px 0; border-bottom:1px solid var(--line) }
+.brand { display:flex; align-items:center; gap:9px; font-size:18px; font-weight:750; letter-spacing:-.7px }
+.mark { display:flex; align-items:flex-end; height:19px; gap:2px }
+.mark i { display:block; width:5px; height:100%; background:var(--positive) }
+.mark i:first-child { height:38% }
+.mark i:nth-child(2) { height:70% }
+.row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.spacer { flex:1 }
+input,select,button { font:inherit; color:inherit }
+input[type=search],select { background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font-size:13px }
+button { border:1px solid var(--line); background:var(--panel); border-radius:7px; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:background .15s,border-color .15s }
+button:hover { background:var(--soft) }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff }
+button.primary:hover { filter:brightness(1.06) }
+button.active { background:var(--ink); color:var(--paper); border-color:var(--ink) }
+.pill { font:600 10px/1.4 var(--mono); text-transform:uppercase; letter-spacing:.7px; padding:3px 8px; border-radius:999px; background:var(--soft); color:var(--sub) }
+.pill.live { color:var(--positive); background:color-mix(in srgb,var(--positive) 14%,transparent) }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin:18px 0 }
+.kpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px }
+.kpi small { display:block; font-size:11px; color:var(--sub); text-transform:uppercase; letter-spacing:.5px }
+.kpi strong { display:block; margin-top:4px; font:700 22px/1.1 var(--mono) }
+.tabs { display:flex; gap:6px; border-bottom:1px solid var(--line); margin:16px 0 18px; padding-bottom:10px; flex-wrap:wrap }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px }
+.matrix-wrap { overflow-x:auto }
+table { width:100%; border-collapse:collapse; font-size:13px }
+th,td { padding:9px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle }
+th { font:600 11px/1.3 var(--mono); text-transform:uppercase; letter-spacing:.5px; color:var(--sub); background:var(--panel); position:sticky; top:0 }
+.cell-btn { width:100%; text-align:left; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--paper); display:flex; flex-direction:column; gap:3px }
+.cell-btn:hover { border-color:var(--ink) }
+.cell-btn.selected { border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent) }
+.badge { display:inline-block; font:700 10px/1.3 var(--mono); text-transform:uppercase; letter-spacing:.6px; padding:2px 6px; border-radius:4px }
+.b-keep,.b-install,.b-ship_v2 { color:var(--positive); background:color-mix(in srgb,var(--positive) 15%,transparent) }
+.b-retire,.b-retire_both { color:var(--accent); background:color-mix(in srgb,var(--accent) 15%,transparent) }
+.b-remove,.b-keep_v1 { color:var(--negative); background:color-mix(in srgb,var(--negative) 15%,transparent) }
+.b-review,.b-skip { color:var(--attention); background:color-mix(in srgb,var(--attention) 15%,transparent) }
+.mono { font-family:var(--mono) }
+.muted { color:var(--sub); font-size:12px }
+.bar-row { display:grid; grid-template-columns:80px minmax(0,1fr) 64px; align-items:center; gap:10px; font:12px var(--mono); margin:6px 0 }
+.track { height:10px; background:var(--soft); border-radius:5px; overflow:hidden }
+.fill { height:100%; border-radius:5px }
+.f-base { background:var(--sub) }
+.f-v1 { background:var(--attention) }
+.f-v2,.f-en { background:var(--positive) }
+.grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px }
+.answer-box { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:12px; white-space:pre-wrap; word-break:break-word; font:12px/1.5 var(--mono); max-height:360px; overflow:auto }
+.shot { width:100%; border:1px solid var(--line); border-radius:6px; margin-top:8px; display:block }
+.grade-bar { display:flex; gap:8px; margin-top:10px }
+.grade-bar button.pass-on { background:var(--positive); border-color:var(--positive); color:#fff }
+.grade-bar button.fail-on { background:var(--negative); border-color:var(--negative); color:#fff }
+.empty { text-align:center; padding:36px 16px; color:var(--sub) }
+.status-msg { padding:10px 12px; border-radius:8px; background:var(--soft); font-size:13px; margin:10px 0 }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><span class="mark"><i></i><i></i><i></i></span>SkillAbl8 <span class="muted" style="font-weight:500">/ Workbench</span></div>
+    <div class="row">
+      <span id="mode-pill" class="pill"></span>
+      <input id="search" type="search" placeholder="Filter skills or models…">
+      <button id="refresh-btn" hidden>Refresh</button>
+    </div>
+  </header>
+  <section id="kpis" class="kpis"></section>
+  <nav id="tabs" class="tabs"></nav>
+  <main id="view"></main>
+</div>
+<script>
+const BOOT = /*SKILLABL8_WORKBENCH_DATA*/;
+const STATE = {
+  live: Boolean(BOOT.live),
+  snap: BOOT.snapshot,
+  tab: "matrix",
+  filterAction: "all",
+  query: "",
+  selectedCell: null,
+  selectedRunId: null,
+  compareResult: null,
+  reviewData: null,
+  reviewMarks: {},
+  reviewMsg: "",
+};
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+const pp = v => v == null ? "—" : (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " pp";
+const num = (v, u) => v == null ? "—" : (v > 0 ? "+" : "") + Math.round(v) + (u ? " " + u : "");
+
+document.getElementById("mode-pill").textContent = STATE.live ? "LIVE LOCAL WORKBENCH" : "STATIC MATRIX EXPORT";
+if (STATE.live) {
+  document.getElementById("mode-pill").classList.add("live");
+  const refBtn = document.getElementById("refresh-btn");
+  refBtn.hidden = false;
+  refBtn.onclick = async () => {
+    const r = await fetch("/api/snapshot");
+    if (r.ok) { STATE.snap = await r.json(); render(); }
+  };
+}
+document.getElementById("search").oninput = e => { STATE.query = e.target.value.trim().toLowerCase(); render(); };
+
+function renderKPIs() {
+  const k = STATE.snap.kpis;
+  document.getElementById("kpis").innerHTML = [
+    ["Skills Tested", k.skills_count, ""],
+    ["Models Covered", k.models_count, ""],
+    ["Total Runs", k.total_runs, ""],
+    ["Keep / Install", k.keep_cells, "color:var(--positive)"],
+    ["Retire (Internalized)", k.retire_cells, "color:var(--accent)"],
+    ["Remove / Harm", k.remove_cells, "color:var(--negative)"],
+  ].map(([l, v, st]) => `<div class="kpi"><small>${esc(l)}</small><strong style="${st}">${esc(v)}</strong></div>`).join("");
+}
+
+function renderTabs() {
+  const defs = [
+    ["matrix", "Skill × Model Matrix"],
+    ["runs", `Runs (${STATE.snap.runs.length})`],
+    ["compare", `Compare v1 → v2 (${STATE.snap.compare_candidates.length})`],
+    ...(STATE.live ? [["review", `Blind Review (${STATE.snap.kpis.pending_blind_runs} pending)`]] : []),
+    ["catalog", "Benchmarks & Env"],
+  ];
+  document.getElementById("tabs").innerHTML = defs.map(([id, label]) =>
+    `<button class="${STATE.tab === id ? "active" : ""}" data-tab="${id}">${esc(label)}</button>`
+  ).join("");
+  document.querySelectorAll("#tabs button").forEach(b => {
+    b.onclick = () => { STATE.tab = b.dataset.tab; render(); };
+  });
+}
+
+function renderMatrix() {
+  const s = STATE.snap;
+  const q = STATE.query;
+  const skills = s.skills.filter(n => !q || n.toLowerCase().includes(q) || s.models.some(m => m.toLowerCase().includes(q) && s.matrix[n]?.[m]));
+  const models = s.models.filter(m => !q || m.toLowerCase().includes(q) || skills.some(n => n.toLowerCase().includes(q) && s.matrix[n]?.[m]));
+
+  const filters = [["all","All"],["keep","Keep / Install"],["retire","Retire"],["remove","Remove"],["review","Review / Skip"]];
+  let html = `<div class="row" style="margin-bottom:12px">
+    ${filters.map(([k,l]) => `<button class="${STATE.filterAction===k?"active":""}" data-fa="${k}">${esc(l)}</button>`).join("")}
+  </div>`;
+
+  if (!skills.length || !models.length) {
+    html += `<div class="panel empty">No experiments recorded yet. Run <code>skillabl8 demo --compare</code> or <code>skillabl8 audit --run</code> to populate the matrix.</div>`;
+    return html;
+  }
+
+  html += `<div class="panel matrix-wrap"><table><thead><tr><th>Skill</th>${models.map(m => `<th>${esc(m)}</th>`).join("")}</tr></thead><tbody>`;
+  for (const sk of skills) {
+    html += `<tr><td><strong>${esc(sk)}</strong></td>`;
+    for (const m of models) {
+      const cell = s.matrix[sk]?.[m];
+      if (!cell) { html += `<td class="muted">—</td>`; continue; }
+      const fa = STATE.filterAction;
+      const match = fa === "all"
+        || (fa === "keep" && (cell.action === "keep" || cell.action === "install"))
+        || (fa === "retire" && cell.action === "retire")
+        || (fa === "remove" && cell.action === "remove")
+        || (fa === "review" && (cell.action === "review" || cell.action === "skip"));
+      if (!match) { html += `<td class="muted">·</td>`; continue; }
+      const sel = STATE.selectedCell && STATE.selectedCell.skill === sk && STATE.selectedCell.model === m;
+      const readPct = cell.total_reads ? `${Math.round(100 * cell.verified_reads / cell.total_reads)}% reads` : "reads —";
+      html += `<td><button class="cell-btn ${sel ? "selected" : ""}" data-sk="${esc(sk)}" data-m="${esc(m)}">
+        <span class="row"><span class="badge b-${esc(cell.action)}">${esc(cell.action)}</span><span class="mono" style="font-size:12px">${pp(cell.target_delta)}</span></span>
+        <span class="muted mono">${esc(cell.confidence)} · ${esc(readPct)}</span>
+      </button></td>`;
+    }
+    html += `</tr>`;
+  }
+  html += `</tbody></table></div>`;
+
+  if (STATE.selectedCell) {
+    const {skill, model} = STATE.selectedCell;
+    const c = s.matrix[skill]?.[model];
+    if (c) {
+      html += `<div class="panel">
+        <div class="row">
+          <h3 style="margin:0">${esc(skill)} <span class="muted">on</span> ${esc(model)}</h3>
+          <span class="badge b-${esc(c.action)}">${esc(c.action)}</span>
+          <span class="pill">${esc(c.confidence)} confidence · ${esc(c.evidence_basis)}</span>
+          <span class="spacer"></span>
+          <span class="muted mono">run ${esc(c.run_id.slice(0,12))} · ${esc(c.suite_source)}</span>
+        </div>
+        <p style="margin:8px 0">${esc(c.reason)}</p>
+        <div class="bar-row"><span>Baseline</span><div class="track"><div class="fill f-base" style="width:${(c.baseline_rate||0)*100}%"></div></div><span>${pct(c.baseline_rate)}</span></div>
+        <div class="bar-row"><span>Enabled</span><div class="track"><div class="fill f-en" style="width:${(c.enabled_rate||0)*100}%"></div></div><span>${pct(c.enabled_rate)}</span></div>
+        <div class="row muted mono" style="margin-top:10px;gap:18px">
+          <span>Delta: ${pp(c.target_delta)}</span>
+          <span>Reads: ${c.verified_reads}/${c.total_reads} verified</span>
+          <span>Tokens Δ: ${num(c.tokens_delta,"tok")}</span>
+          <span>Latency Δ: ${num(c.latency_delta_ms,"ms")}</span>
+        </div>
+        ${c.tasks && c.tasks.length ? `<table style="margin-top:12px"><thead><tr><th>Task</th><th>Base</th><th>Enabled</th><th>Delta</th></tr></thead><tbody>
+          ${c.tasks.map(t => `<tr><td class="mono">${esc(t.task_id)}</td><td class="mono">${t.baseline_passes}/${t.complete_pairs}</td><td class="mono">${t.enabled_passes}/${t.complete_pairs}</td><td class="mono">${pp(t.delta)}</td></tr>`).join("")}
+        </tbody></table>` : ""}
+      </div>`;
+    }
+  }
+  return html;
+}
+
+function renderRuns() {
+  const q = STATE.query;
+  const rows = STATE.snap.runs.filter(r =>
+    !q || r.skill.toLowerCase().includes(q) || r.id.includes(q) || r.models.some(m => m.toLowerCase().includes(q))
+  );
+  if (!rows.length) return `<div class="panel empty">No matching runs found.</div>`;
+  return `<div class="panel matrix-wrap"><table>
+    <thead><tr><th>Run ID</th><th>Skill</th><th>Models</th><th>Source</th><th>Agent</th><th>Status</th><th>Created</th></tr></thead>
+    <tbody>${rows.map(r => `<tr>
+      <td class="mono">${esc(r.id.slice(0,12))}</td>
+      <td><strong>${esc(r.skill)}</strong> <span class="muted mono">${esc(r.skill_sha256.slice(0,8))}</span></td>
+      <td class="mono">${esc(r.models.join(", "))}</td>
+      <td><span class="pill">${esc(r.suite_source)}</span></td>
+      <td class="mono">${esc(r.agent)}</td>
+      <td class="mono">${esc(r.status)}${r.has_saved_review ? " · reviewed" : ""}</td>
+      <td class="muted mono">${esc(r.created.slice(0,16).replace("T"," "))}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function renderCompareBlock(cmpReport) {
+  let html = `<div class="panel">
+    <div class="row">
+      <h3 style="margin:0">${esc(cmpReport.v1_skill)} (${esc(cmpReport.v1_sha256.slice(0,8))}) → ${esc(cmpReport.v2_skill)} (${esc(cmpReport.v2_sha256.slice(0,8))})</h3>
+      <span class="pill">${cmpReport.shared_baseline ? "3-arm shared baseline" : "separate baselines"}</span>
+    </div>`;
+  for (const w of cmpReport.warnings || []) html += `<div class="status-msg">${esc(w)}</div>`;
+  for (const m of cmpReport.models) {
+    const c = cmpReport.comparisons[m];
+    html += `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+      <div class="row">
+        <strong>${esc(m)}</strong>
+        <span class="badge b-${esc(c.action)}">${esc(c.action.replace(/_/g," "))}</span>
+        <span class="pill">${esc(c.confidence)} · ${esc(c.evidence_basis)}</span>
+      </div>
+      <p style="margin:6px 0">${esc(c.reason)}</p>
+      <div class="bar-row"><span>Baseline</span><div class="track"><div class="fill f-base" style="width:${(c.baseline_rate||0)*100}%"></div></div><span>${pct(c.baseline_rate)}</span></div>
+      <div class="bar-row"><span>v1</span><div class="track"><div class="fill f-v1" style="width:${(c.v1_rate||0)*100}%"></div></div><span>${pct(c.v1_rate)}</span></div>
+      <div class="bar-row"><span>v2</span><div class="track"><div class="fill f-v2" style="width:${(c.v2_rate||0)*100}%"></div></div><span>${pct(c.v2_rate)}</span></div>
+      <div class="row muted mono" style="gap:16px;margin-top:8px">
+        <span>v2 - v1: ${pp(c.v2_vs_v1_delta)}</span>
+        <span>Reads: ${pct(c.read_rate_v1)} → ${pct(c.read_rate_v2)}</span>
+        <span>Tokens Δ: ${num(c.tokens_delta_v2_vs_v1,"tok")}</span>
+        <span>+${c.improved_tasks.length} / -${c.regressed_tasks.length} / =${c.unchanged_tasks.length}</span>
+      </div>
+    </div>`;
+  }
+  return html + `</div>`;
+}
+
+function renderCompare() {
+  const cands = STATE.snap.compare_candidates;
+  if (!cands.length) {
+    return `<div class="panel empty">No two runs share the same suite yet. Run <code>skillabl8 compare v1 v2 --suite cases.json -m MODEL --run</code>.</div>`;
+  }
+  let html = `<div class="panel"><div class="row">
+    <select id="cmp-select">${cands.map((c, idx) =>
+      `<option value="${idx}">${esc(c.v1_skill)} (${esc(c.v1_sha256)}) → ${esc(c.v2_skill)} (${esc(c.v2_sha256)}) · suite ${esc(c.suite_sha256)}</option>`
+    ).join("")}</select>
+    <button id="cmp-go" class="primary">Compare v1 → v2</button>
+  </div></div>`;
+  if (STATE.compareResult) {
+    html += renderCompareBlock(STATE.compareResult);
+  } else if (STATE.snap.precomputed_compares && STATE.snap.precomputed_compares.length) {
+    html += renderCompareBlock(STATE.snap.precomputed_compares[0]);
+  }
+  return html;
+}
+
+function renderReview() {
+  const eligible = STATE.snap.runs.filter(r => r.status === "complete" && r.has_manual_tasks);
+  if (!eligible.length) {
+    return `<div class="panel empty">No completed runs with open-ended, visual, or universal blind-rubric tasks yet.</div>`;
+  }
+  let html = `<div class="panel"><div class="row">
+    <select id="rev-run">${eligible.map(r =>
+      `<option value="${esc(r.id)}" ${STATE.selectedRunId===r.id?"selected":""}>${esc(r.skill)} · ${esc(r.id.slice(0,12))} (${esc(r.models.join(", "))})${r.has_saved_review?" ✓":""}</option>`
+    ).join("")}</select>
+    <button id="rev-load" class="primary">Load Blind Pairs</button>
+    ${STATE.reviewData ? `<button id="rev-save" class="primary">Save & Recompute Decisions</button>` : ""}
+  </div>${STATE.reviewMsg ? `<div class="status-msg">${esc(STATE.reviewMsg)}</div>` : ""}</div>`;
+
+  if (STATE.reviewData) {
+    const rd = STATE.reviewData;
+    if (rd.render_error) html += `<div class="status-msg">Visual render fallback: ${esc(rd.render_error)}</div>`;
+    for (const pair of rd.pairs) {
+      const m = STATE.reviewMarks[pair.pair_id] || {A: pair.A.passed, B: pair.B.passed};
+      const ren = rd.renders?.[pair.pair_id];
+      html += `<div class="panel">
+        <div class="row"><strong>Pair <span class="mono">${esc(pair.pair_id.slice(0,10))}</span></strong><span class="pill">${esc(pair.modality || "text")}</span></div>
+        <p style="margin:8px 0"><strong>Prompt:</strong> ${esc(pair.prompt)}</p>
+        <ul class="muted" style="margin:6px 0 12px;padding-left:18px">${pair.criteria.map(cr => `<li>${esc(cr)}</li>`).join("")}</ul>
+        <div class="grid2">
+          ${["A","B"].map(side => {
+            const val = m[side];
+            const sren = ren?.[side];
+            return `<div>
+              <strong>Candidate ${side}</strong>
+              ${sren && sren.captures && sren.captures.length
+                ? sren.captures.map(cap => `<div class="muted mono" style="margin-top:6px">${cap.metrics.width}×${cap.metrics.height} · overflow:${cap.metrics.horizontal_overflow}</div><img class="shot" src="${cap.data_url}" alt="Candidate ${side}">`).join("")
+                : `<div class="answer-box" style="margin-top:6px">${esc(pair[side].answer)}</div>`}
+              <div class="grade-bar">
+                <button class="${val===true?"pass-on":""}" data-pid="${esc(pair.pair_id)}" data-side="${side}" data-val="true">Pass ${side}</button>
+                <button class="${val===false?"fail-on":""}" data-pid="${esc(pair.pair_id)}" data-side="${side}" data-val="false">Fail ${side}</button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>`;
+    }
+  }
+  return html;
+}
+
+function renderCatalog() {
+  const env = STATE.snap.environment;
+  let html = "";
+  if (env) {
+    html += `<div class="panel"><h3 style="margin:0 0 10px">Local Environment Readiness</h3><div class="row" style="gap:12px">
+      <span class="pill ${env.codex_cli?"live":""}">Codex CLI: ${env.codex_cli?"ready":"missing"}</span>
+      <span class="pill ${env.claude_cli?"live":""}">Claude CLI: ${env.claude_cli?"ready":"missing"}</span>
+      <span class="pill ${env.visual_browser?"live":""}">Chromium Visual: ${env.visual_browser?"ready":"missing"}</span>
+      <span class="pill ${env.docker_sandbox?"live":""}">Docker Sandbox: ${env.docker_sandbox?("ready " + (env.docker_version||"")):"unavailable"}</span>
+      <span class="pill live">Local Sandbox: ready</span>
+    </div></div>`;
+  }
+  html += `<div class="panel"><h3 style="margin:0 0 10px">Shared Benchmarks</h3><table>
+    <thead><tr><th>Pack</th><th>Targets</th><th>Controls</th><th>Evaluators</th><th>Description</th></tr></thead>
+    <tbody>${STATE.snap.benchmarks.map(b => `<tr>
+      <td class="mono"><strong>${esc(b.id)}</strong></td>
+      <td class="mono">${b.targets}</td>
+      <td class="mono">${b.controls}</td>
+      <td class="mono">${esc(b.evaluators.join(", "))}</td>
+      <td>${esc(b.description)}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+  return html;
+}
+
+function wireEvents() {
+  document.querySelectorAll("[data-fa]").forEach(b => {
+    b.onclick = () => { STATE.filterAction = b.dataset.fa; render(); };
+  });
+  document.querySelectorAll(".cell-btn").forEach(b => {
+    b.onclick = () => { STATE.selectedCell = {skill: b.dataset.sk, model: b.dataset.m}; render(); };
+  });
+  const cmpBtn = document.getElementById("cmp-go");
+  if (cmpBtn) {
+    cmpBtn.onclick = async () => {
+      const idx = Number(document.getElementById("cmp-select").value);
+      const c = STATE.snap.compare_candidates[idx];
+      if (!c) return;
+      if (STATE.live) {
+        const r = await fetch(`/api/compare?from_run=${encodeURIComponent(c.from_run)}&to_run=${encodeURIComponent(c.to_run)}`);
+        if (r.ok) { STATE.compareResult = await r.json(); render(); }
+      } else {
+        const found = (STATE.snap.precomputed_compares || []).find(p => p.v1_run_id === c.from_run && p.v2_run_id === c.to_run);
+        if (found) { STATE.compareResult = found; render(); }
+      }
+    };
+  }
+  const revLoad = document.getElementById("rev-load");
+  if (revLoad) {
+    revLoad.onclick = async () => {
+      const rid = document.getElementById("rev-run").value;
+      STATE.selectedRunId = rid;
+      STATE.reviewMsg = "Loading blind pairs…";
+      render();
+      const r = await fetch(`/api/review/pairs?run_id=${encodeURIComponent(rid)}`);
+      const data = await r.json();
+      if (!r.ok) { STATE.reviewMsg = data.error || "Failed to load pairs."; render(); return; }
+      STATE.reviewData = data;
+      STATE.reviewMarks = {};
+      for (const p of data.pairs) STATE.reviewMarks[p.pair_id] = {A: p.A.passed, B: p.B.passed};
+      STATE.reviewMsg = `Loaded ${data.pairs.length} blinded pair(s). Candidate labels A and B are randomized.`;
+      render();
+    };
+  }
+  document.querySelectorAll("[data-pid]").forEach(b => {
+    b.onclick = () => {
+      const pid = b.dataset.pid, side = b.dataset.side, val = b.dataset.val === "true";
+      STATE.reviewMarks[pid] = STATE.reviewMarks[pid] || {A: null, B: null};
+      STATE.reviewMarks[pid][side] = val;
+      render();
+    };
+  });
+  const revSave = document.getElementById("rev-save");
+  if (revSave) {
+    revSave.onclick = async () => {
+      const r = await fetch("/api/review/apply", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({run_id: STATE.reviewData.run_id, marks: STATE.reviewMarks}),
+      });
+      const data = await r.json();
+      if (!r.ok) { STATE.reviewMsg = data.error || "Could not save review."; render(); return; }
+      STATE.snap = data.snapshot;
+      STATE.reviewMsg = "Saved blind grades and recomputed matrix decisions.";
+      render();
+    };
+  }
+}
+
+function render() {
+  renderKPIs();
+  renderTabs();
+  const v = document.getElementById("view");
+  if (STATE.tab === "matrix") v.innerHTML = renderMatrix();
+  else if (STATE.tab === "runs") v.innerHTML = renderRuns();
+  else if (STATE.tab === "compare") v.innerHTML = renderCompare();
+  else if (STATE.tab === "review") v.innerHTML = renderReview();
+  else v.innerHTML = renderCatalog();
+  wireEvents();
+}
+render();
+</script>
+</body>
+</html>

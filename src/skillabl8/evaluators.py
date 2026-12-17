@@ -5,10 +5,12 @@ from __future__ import annotations
 import ast
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import JsonValue
 
@@ -91,17 +93,83 @@ def _files(expected: dict[str, str], _: str, files: Outputs) -> dict[str, bool]:
     return {f"file:{name}": files.get(name) == value for name, value in expected.items()}
 
 
+@dataclass(frozen=True, slots=True)
+class EvaluatorSpec:
+    """Only trusted local checks bind a callable. Other routes require separate review."""
+
+    description: str
+    mode: Literal["local", "human", "model", "visual", "sandbox"]
+    available: bool = True
+    bind: Callable[[Expectations], Evaluator | None] | None = None
+
+
+# Order is part of the reporting contract. Never import handlers named in a suite.
+EVALUATORS: Final[Mapping[str, EvaluatorSpec]] = MappingProxyType(
+    {
+        "answer": EvaluatorSpec(
+            "Compare the answer after trimming surrounding whitespace.",
+            "local",
+            bind=lambda e: partial(_answer, e.answer) if e.answer is not None else None,
+        ),
+        "contains": EvaluatorSpec(
+            "Check each required substring.",
+            "local",
+            bind=lambda e: partial(_contains, e.contains) if e.contains else None,
+        ),
+        "files": EvaluatorSpec(
+            "Compare declared output files with their expected text.",
+            "local",
+            bind=lambda e: partial(_files, e.files) if e.files else None,
+        ),
+        "json_equals": EvaluatorSpec(
+            "Compare complete JSON values, preserving types and array order.",
+            "local",
+            bind=lambda e: (
+                partial(_json_equals, e.json_equals)
+                if "json_equals" in e.model_fields_set
+                else None
+            ),
+        ),
+        "python_ast": EvaluatorSpec(
+            "Compare Python syntax trees without executing code.",
+            "local",
+            bind=lambda e: partial(_python_ast, e.python_ast) if e.python_ast is not None else None,
+        ),
+        "manual": EvaluatorSpec("Review blinded pairs using a private sheet.", "human"),
+        "judge": EvaluatorSpec("Opt into two blinded model evaluations per pair.", "model"),
+        "visual": EvaluatorSpec(
+            "Render self-contained HTML at fixed viewports for blind visual review.",
+            "visual",
+            available=True,
+        ),
+        "command": EvaluatorSpec(
+            "Run a test or build command inside an opt-in Layer 2 sandbox (Docker or isolated local).",
+            "sandbox",
+            available=True,
+        ),
+    }
+)
+
+
 def select_evaluators(expect: Expectations) -> dict[str, Evaluator]:
-    """Bind only declared checks. Display and grading use the same ordered selection."""
+    """Bind only declared local checks, including explicit JSON null."""
     selected: dict[str, Evaluator] = {}
-    if expect.answer is not None:
-        selected["answer"] = partial(_answer, expect.answer)
-    if expect.contains:
-        selected["contains"] = partial(_contains, expect.contains)
-    if expect.files:
-        selected["files"] = partial(_files, expect.files)
-    if "json_equals" in expect.model_fields_set:
-        selected["json_equals"] = partial(_json_equals, expect.json_equals)
-    if expect.python_ast is not None:
-        selected["python_ast"] = partial(_python_ast, expect.python_ast)
+    for name, spec in EVALUATORS.items():
+        if spec.available and spec.mode == "local" and spec.bind is not None:
+            if evaluator := spec.bind(expect):
+                selected[name] = evaluator
     return selected
+
+
+def available_routes(expect: Expectations) -> list[str]:
+    """Describe local checks or the alternative opt-in routes for a pending pair."""
+    if not expect.manual:
+        routes = list(select_evaluators(expect))
+        if expect.command is not None:
+            routes.append("command")
+        return routes
+    return [
+        name
+        for name, spec in EVALUATORS.items()
+        if spec.available and spec.mode in ("human", "model")
+    ]

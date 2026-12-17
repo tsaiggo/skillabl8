@@ -8,7 +8,16 @@ from .evidence import task_input
 from .skills import Skill
 from .suite import Suite, load_suite
 
-_EVAL_NAMES = {"eval", "evals", "suite", "suites", "evaluation", "evaluations"}
+_EVAL_NAMES = {
+    "eval",
+    "evals",
+    "suite",
+    "suites",
+    "evaluation",
+    "evaluations",
+    "benchmark",
+    "benchmarks",
+}
 _OUTSIDE = "Keep the suite and all copies outside the tested skill directory"
 
 
@@ -25,6 +34,19 @@ def _digest(path: Path) -> bytes:
         return hashlib.file_digest(stream, "sha256").digest()
 
 
+def _contains_benchmark(path: Path, ids: set[bytes]) -> bool:
+    """Exports, saved plans and renamed copies contain stable public task IDs."""
+    overlap = max(map(len, ids)) - 1
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(65536):
+            data = tail + chunk
+            if b"abl8b-" in data and any(key in data for key in ids):
+                return True
+            tail = data[-overlap:]
+    return False
+
+
 def check_suite_location(skill: Skill, suite: Suite, source: Path | None = None) -> None:
     """Check aliases and exact copies, then compare likely bundled evaluation files."""
     if source is not None:
@@ -34,6 +56,10 @@ def check_suite_location(skill: Skill, suite: Suite, source: Path | None = None)
     size = source.stat().st_size if source is not None else None
     digest = None
     targets = {task_input(task) for task in suite.tasks if task.kind == "target"}
+    public_ids = set()
+    if suite.benchmark:
+        public_ids = {key.encode() for key in suite.benchmark.assignments}
+        targets.update(task_input(t) for t in suite.tasks if t.kind != "author")
     if not targets:
         targets = {task_input(task) for task in suite.tasks}
     # Don't parse arbitrary assets. Bound parsing even for a large evaluation
@@ -44,6 +70,8 @@ def check_suite_location(skill: Skill, suite: Suite, source: Path | None = None)
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode):
             continue
+        if public_ids and _contains_benchmark(path, public_ids):
+            raise ValueError(_OUTSIDE)
         if source is not None and info.st_size == size:
             if digest is None:
                 digest = _digest(source)

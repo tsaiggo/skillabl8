@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SkillAbl8 · Version comparison (v1 → v2)</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#15242b,#e4eff3);
+  --sub: light-dark(#546875,#a1b4c2);
+  --line: light-dark(#d6dfe2,#37454f);
+  --paper: light-dark(#fff,#141c22);
+  --soft: light-dark(#eff3f5,#22303a);
+  --positive: light-dark(#008963,#43dfb2);
+  --negative: light-dark(#db4b35,#ff846d);
+  --neutral: color-mix(in srgb, var(--sub) 58%, var(--line));
+  --attention: light-dark(#b96d08,#f7b554);
+  --accent: light-dark(#0284c7,#38bdf8);
+  --mono: "SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+* { box-sizing:border-box }
+body { margin:0 auto; max-width:1040px; padding:0 16px 40px; background:var(--paper); color:var(--ink); font:14px/1.5 "Avenir Next","Segoe UI",sans-serif; font-variant-numeric:tabular-nums }
+header,.row,.brand,.mark { display:flex; align-items:center; gap:10px }
+header,.row { justify-content:space-between; flex-wrap:wrap }
+header { padding:18px 0 13px; border-bottom:1px solid var(--line) }
+.brand { font-size:17px; letter-spacing:-.7px; font-weight:750; gap:8px }
+.mark { align-items:flex-end; height:19px; gap:2px }
+.mark i { display:block; width:5px; height:100%; background:var(--positive) }
+.mark i:first-child { height:36% }
+.mark i:nth-child(2) { height:68% }
+h1 { margin:20px 0 6px; font-size:clamp(22px,3.5vw,32px); font-weight:650; letter-spacing:-1px }
+h2 { margin:24px 0 10px; font-size:16px; font-weight:650 }
+.meta { font:12px/1.5 var(--mono); color:var(--sub) }
+.tag { font:600 10px/1.5 var(--mono); text-transform:uppercase; letter-spacing:.7px; padding:3px 8px; border-radius:4px; background:var(--soft) }
+.tag.ship_v2 { color:var(--positive); background:color-mix(in srgb,var(--positive) 14%,transparent) }
+.tag.keep_v1 { color:var(--negative); background:color-mix(in srgb,var(--negative) 14%,transparent) }
+.tag.retire_both { color:var(--accent); background:color-mix(in srgb,var(--accent) 14%,transparent) }
+.tag.review { color:var(--attention); background:color-mix(in srgb,var(--attention) 14%,transparent) }
+.warn { margin:12px 0; padding:10px 12px; border-radius:6px; background:color-mix(in srgb,var(--attention) 12%,transparent); color:var(--ink); font-size:13px }
+.card { margin:14px 0; padding:16px; border:1px solid var(--line); border-radius:10px; background:var(--paper) }
+.bars { display:grid; gap:8px; margin:14px 0 }
+.bar-row { display:grid; grid-template-columns:86px minmax(0,1fr) 72px; align-items:center; gap:10px; font:12px var(--mono) }
+.track { height:12px; background:var(--soft); border-radius:6px; overflow:hidden }
+.fill { height:100%; border-radius:6px }
+.fill.base { background:var(--neutral) }
+.fill.v1 { background:var(--attention) }
+.fill.v2 { background:var(--positive) }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin:12px 0 }
+.kpi { padding:10px 12px; background:var(--soft); border-radius:8px }
+.kpi dt { font-size:11px; color:var(--sub) }
+.kpi dd { margin:3px 0 0; font:600 13px var(--mono) }
+table { width:100%; border-collapse:collapse; margin-top:10px; font:12px/1.45 var(--mono) }
+th,td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right }
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2) { text-align:left }
+th { color:var(--sub); font-weight:500 }
+.dir-improved { color:var(--positive); font-weight:600 }
+.dir-regressed { color:var(--negative); font-weight:600 }
+.dir-unchanged { color:var(--sub) }
+.dir-incomplete { color:var(--attention) }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark"><i></i><i></i><i></i></span>SkillAbl8</div>
+  <div class="meta" id="hdr-meta"></div>
+</header>
+<main id="app"></main>
+<script>
+const DATA = /*SKILLABL8_COMPARE_DATA*/;
+const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+const pp = v => v == null ? "—" : (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " pp";
+const num = (v, u) => v == null ? "—" : (v > 0 ? "+" : "") + Math.round(v) + (u ? " " + u : "");
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+document.getElementById("hdr-meta").textContent =
+  `Compare v1 → v2 · suite ${DATA.suite_sha256.slice(0,12)} · ${DATA.agent}`;
+
+let html = `<h1>${esc(DATA.v1_skill)} → ${esc(DATA.v2_skill)}</h1>
+<div class="meta">v1 ${esc(DATA.v1_sha256.slice(0,12))} (${esc(DATA.v1_run_id.slice(0,10))})  ·  v2 ${esc(DATA.v2_sha256.slice(0,12))} (${esc(DATA.v2_run_id.slice(0,10))})  ·  ${DATA.shared_baseline ? "shared baseline (3-arm)" : "separate baselines"}</div>`;
+
+for (const w of DATA.warnings || []) {
+  html += `<div class="warn">${esc(w)}</div>`;
+}
+
+for (const model of DATA.models) {
+  const c = DATA.comparisons[model];
+  const label = c.action.replace(/_/g, " ");
+  html += `<section class="card">
+    <div class="row">
+      <h2>${esc(model)}</h2>
+      <div class="row">
+        <span class="tag ${esc(c.action)}">${esc(label)}</span>
+        <span class="tag">${esc(c.confidence)} confidence · ${esc(c.evidence_basis)}</span>
+      </div>
+    </div>
+    <p style="margin:8px 0 0">${esc(c.reason)}</p>
+    <div class="bars">
+      <div class="bar-row"><span>Baseline</span><div class="track"><div class="fill base" style="width:${(c.baseline_rate||0)*100}%"></div></div><span>${pct(c.baseline_rate)}</span></div>
+      <div class="bar-row"><span>v1</span><div class="track"><div class="fill v1" style="width:${(c.v1_rate||0)*100}%"></div></div><span>${pct(c.v1_rate)}</span></div>
+      <div class="bar-row"><span>v2</span><div class="track"><div class="fill v2" style="width:${(c.v2_rate||0)*100}%"></div></div><span>${pct(c.v2_rate)}</span></div>
+    </div>
+    <dl class="kpis">
+      <div class="kpi"><dt>v2 vs v1 Delta</dt><dd>${pp(c.v2_vs_v1_delta)} ${c.v2_vs_v1_p_value!=null ? `(p=${c.v2_vs_v1_p_value.toPrecision(2)})` : ""}</dd></div>
+      <div class="kpi"><dt>Lift Change</dt><dd>${pp(c.v1_lift)} → ${pp(c.v2_lift)}</dd></div>
+      <div class="kpi"><dt>Verified Reads</dt><dd>${pct(c.read_rate_v1)} → ${pct(c.read_rate_v2)}</dd></div>
+      <div class="kpi"><dt>Tokens (v2 - v1)</dt><dd>${num(c.tokens_delta_v2_vs_v1, "tok")}</dd></div>
+      <div class="kpi"><dt>Latency (v2 - v1)</dt><dd>${num(c.latency_delta_ms_v2_vs_v1, "ms")}</dd></div>
+      <div class="kpi"><dt>Transitions</dt><dd>+${c.improved_tasks.length} / -${c.regressed_tasks.length} / =${c.unchanged_tasks.length}</dd></div>
+    </dl>
+    <table>
+      <thead><tr><th>Task</th><th>Kind</th><th>Base</th><th>v1</th><th>v2</th><th>v2 - v1</th><th>Status</th></tr></thead>
+      <tbody>
+        ${c.tasks.map(t => `<tr>
+          <td>${esc(t.task_id)}</td>
+          <td>${esc(t.kind)}</td>
+          <td>${pct(t.baseline_v2_rate ?? t.baseline_v1_rate)}</td>
+          <td>${pct(t.v1_rate)}</td>
+          <td>${pct(t.v2_rate)}</td>
+          <td>${pp(t.delta_v2_vs_v1)}</td>
+          <td class="dir-${esc(t.direction)}">${esc(t.direction)}</td>
+        </tr>`).join("")}
+      </tbody>
+    </table>
+  </section>`;
+}
+document.getElementById("app").innerHTML = html;
+</script>
+</body>
+</html>

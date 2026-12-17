@@ -4,13 +4,14 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from .advice import Assessment
+from .advice import OVERLAP_NOTE, Assessment, Confidence, EvidenceBasis
 from .agent import Arm
 from .analysis import Verdict
 from .engine import Purpose
 
-type InstalledAction = Literal["keep", "review", "remove"]
+type InstalledAction = Literal["keep", "retire", "review", "remove"]
 type Action = Literal["install", "skip"] | InstalledAction
+type Effect = Verdict | Literal["redundant"]
 
 
 class Metrics(BaseModel):
@@ -26,11 +27,15 @@ class Metrics(BaseModel):
 
 
 class Decision(BaseModel):
+    generator_overlap: bool = False
     action: Action
+    confidence: Confidence = "low"
+    evidence_basis: EvidenceBasis = "objective"
     reason: str
-    effect: Verdict
+    effect: Effect
     target_delta: float | None
     verified_reads: int
+    partial_reads: int = 0
     unknown_reads: int
     not_observed_reads: int
     model_delivery: Literal["unknown"]
@@ -57,6 +62,8 @@ def _action(purpose: Purpose, result: Assessment, complete: bool) -> tuple[Actio
     trying = purpose == "try"
     if result.recommendation == "keep":
         return ("install" if trying else "keep"), result.reason
+    if result.recommendation == "redundant":
+        return ("skip" if trying else "retire"), result.reason
     if result.recommendation == "disable":
         if trying:
             return "skip", result.reason
@@ -74,12 +81,17 @@ def decide(
     before, after = metrics["baseline"], metrics["enabled"]
     targets = result.decision_targets or result.targets
     reads = result.decision_reads or result.target_reads
+    effect: Effect = "redundant" if result.recommendation == "redundant" else targets.verdict
     return Decision(
+        generator_overlap=result.generator_overlap,
         action=action,
+        confidence=result.confidence if complete else "low",
+        evidence_basis=result.evidence_basis,
         reason=reason,
-        effect=targets.verdict,
+        effect=effect,
         target_delta=targets.delta,
         verified_reads=reads.verified,
+        partial_reads=reads.partial,
         unknown_reads=reads.unknown,
         not_observed_reads=reads.not_observed,
         model_delivery=result.model_delivery,
@@ -100,12 +112,22 @@ def compare_upgrade(
     reason = after.reason
     if not complete:
         reason = "Incomplete comparison. Inspect each model and repeat missing trials."
+    elif before.generator_overlap or after.generator_overlap:
+        reason = OVERLAP_NOTE
     elif after.action == "keep":
         action = "keep"
         reason = (
             "The skill still helps."
             if before.action == "keep"
             else "The skill helps on the new model."
+        )
+    elif after.action == "retire":
+        action = "retire"
+        reason = (
+            "The old model benefited, but the new model already solves these tasks without the skill. "
+            "Likely internalized; safe to retire on the new model."
+            if before.action == "keep"
+            else "Baseline already solves these tasks on the new model. Likely internalized; safe to retire."
         )
     elif after.action == "remove":
         action = "remove"

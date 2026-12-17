@@ -106,7 +106,7 @@ def test_trial_is_uninstalled_and_offline_until_explicit_run(skill, tmp_path):
     ("model", "try_action", "installed"),
     [
         ("gain", "install", "keep"),
-        ("tie", "skip", "review"),
+        ("tie", "skip", "retire"),
         ("harm", "skip", "remove"),
         ("bad-controls", "review", "review"),
         ("unseen", "review", "review"),
@@ -136,7 +136,7 @@ def test_same_evidence_different_questions(skill, harness, model, try_action, in
     ("to", "action", "change"),
     [
         ("harm", "remove", -2),
-        ("tie", "review", -1),
+        ("tie", "retire", -1),
         ("smaller", "keep", -0.5),
         ("other", "keep", 0),
         ("failed", "review", None),

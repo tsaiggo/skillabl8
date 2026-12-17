@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind Visual Review · SkillAbl8</title>
+<style>
+  :root {
+    --bg: #f6f5f0;
+    --card: #ffffff;
+    --ink: #181a1f;
+    --muted: #5d6470;
+    --line: #dfddd5;
+    --accent: #0f5c78;
+    --good: #166534;
+    --good-bg: #ecfdf3;
+    --bad: #991b1b;
+    --bad-bg: #fef2f2;
+    --warn: #92400e;
+    --warn-bg: #fffbeb;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+  .brand span { color: var(--accent); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .segmented {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .segmented button {
+    border: 0;
+    background: transparent;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .segmented button[aria-pressed="true"] {
+    background: var(--ink);
+    color: #fff;
+    font-weight: 600;
+  }
+  .download {
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font: inherit;
+    font-weight: 600;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+  }
+  .download:disabled { opacity: 0.45; cursor: not-allowed; }
+  main { max-width: 1480px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 24px; }
+  .notice {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .pair {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 20px;
+    display: grid;
+    gap: 16px;
+  }
+  .pair-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+  }
+  .pair-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .pair-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .brief {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 14px;
+    white-space: pre-wrap;
+    margin: 0;
+  }
+  .criteria { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+  .columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 960px) { .columns { grid-template-columns: 1fr; } }
+  .side {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px;
+    display: grid;
+    gap: 12px;
+    background: #fcfcfa;
+  }
+  .side-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .side-label { font-weight: 700; font-size: 15px; }
+  .votes { display: inline-flex; gap: 6px; }
+  .vote {
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 6px;
+    padding: 5px 12px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .vote[data-choice="pass"][aria-pressed="true"] {
+    background: var(--good);
+    border-color: var(--good);
+    color: #fff;
+  }
+  .vote[data-choice="fail"][aria-pressed="true"] {
+    background: var(--bad);
+    border-color: var(--bad);
+    color: #fff;
+  }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--muted);
+  }
+  .badge.good { color: var(--good); background: var(--good-bg); border-color: #bbf7d0; }
+  .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: #fecaca; }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: #fde68a; }
+  .shots { display: grid; gap: 12px; }
+  .shot-card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    padding: 10px;
+    display: grid;
+    gap: 8px;
+  }
+  .shot-caption {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .shot-frame {
+    background: #eae8e0;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px;
+    overflow: auto;
+    max-height: 620px;
+    text-align: center;
+  }
+  .shot-frame img {
+    max-width: 100%;
+    height: auto;
+    display: inline-block;
+    background: #fff;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+    cursor: zoom-in;
+  }
+  .text-answer {
+    margin: 0;
+    padding: 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    max-height: 360px;
+    overflow: auto;
+  }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  dialog {
+    max-width: 96vw;
+    max-height: 94vh;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    background: #fff;
+  }
+  dialog::backdrop { background: rgba(15, 23, 42, 0.65); }
+  dialog img { max-width: 92vw; height: auto; display: block; }
+  .dialog-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    gap: 12px;
+  }
+  .dialog-bar button {
+    border: 1px solid var(--line);
+    background: #fff;
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    font: inherit;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="brand">Skill<span>Abl8</span> · Blind Visual Review</div>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div class="toolbar">
+    <div class="segmented" id="vpFilter" role="group" aria-label="Viewport filter"></div>
+    <span class="meta" id="progress"></span>
+    <button class="download" id="download" type="button" disabled>Download review.json</button>
+  </div>
+</header>
+<main id="app">
+  <div class="notice">
+    Private offline review sheet. Candidate order is blinded per pair; model names and baseline/enabled
+    labels are hidden. Candidate HTML is rendered as isolated PNG screenshots with scripts and network
+    requests disabled. Grade A and B independently, download the JSON, then replay with
+    <code>skillabl8 report RUN_ID --review-in FILE</code>.
+  </div>
+</main>
+<dialog id="lightbox">
+  <div class="dialog-bar">
+    <strong id="lightboxTitle"></strong>
+    <button type="button" id="lightboxClose">Close</button>
+  </div>
+  <img id="lightboxImg" alt="Enlarged rendered screenshot">
+</dialog>
+<script id="data" type="application/json">/*SKILLABL8_VISUAL_DATA*/</script>
+<script>
+const payload = JSON.parse(document.getElementById("data").textContent);
+const form = payload.form;
+const renders = payload.renders || {};
+const app = document.getElementById("app");
+const progressEl = document.getElementById("progress");
+const downloadBtn = document.getElementById("download");
+const vpFilterEl = document.getElementById("vpFilter");
+const lightbox = document.getElementById("lightbox");
+const lightboxTitle = document.getElementById("lightboxTitle");
+const lightboxImg = document.getElementById("lightboxImg");
+document.getElementById("lightboxClose").addEventListener("click", () => lightbox.close());
+
+let activeWidth = "all";
+const shotNodes = [];
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function badge(text, tone) {
+  return el("span", text, tone ? "badge " + tone : "badge");
+}
+
+function updateProgress() {
+  const total = form.pairs.length * 2;
+  let graded = 0;
+  for (const pair of form.pairs) {
+    if (typeof pair.A.passed === "boolean") graded++;
+    if (typeof pair.B.passed === "boolean") graded++;
+  }
+  progressEl.textContent = graded + "/" + total + " sides graded";
+  downloadBtn.disabled = graded !== total;
+}
+
+function applyWidthFilter() {
+  for (const item of shotNodes) {
+    item.node.hidden = activeWidth !== "all" && String(item.width) !== activeWidth;
+  }
+}
+
+const allWidths = new Set();
+for (const pair of form.pairs) {
+  for (const vp of pair.viewports || []) allWidths.add(vp.width);
+}
+if (allWidths.size > 1) {
+  const options = [["all", "All widths"], ...Array.from(allWidths).sort((a, b) => a - b).map(w => [String(w), w + " px"])];
+  for (const [key, label] of options) {
+    const btn = el("button", label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(key === activeWidth));
+    btn.addEventListener("click", () => {
+      activeWidth = key;
+      for (const child of vpFilterEl.children) {
+        child.setAttribute("aria-pressed", String(child === btn));
+      }
+      applyWidthFilter();
+    });
+    vpFilterEl.append(btn);
+  }
+}
+
+document.getElementById("meta").textContent =
+  form.pairs.length + " blinded pair" + (form.pairs.length === 1 ? "" : "s") +
+  (payload.renderer ? " · Renderer " + payload.renderer : "");
+
+form.pairs.forEach((pair, index) => {
+  const card = el("section", null, "pair");
+  const head = el("div", null, "pair-head");
+  const title = "Pair " + (index + 1) + (pair.modality === "visual" ? " · Visual" : " · Text");
+  head.append(el("h2", title, "pair-title"), el("span", pair.pair_id.slice(0, 12), "pair-id"));
+  card.append(head);
+
+  card.append(el("p", pair.prompt, "brief"));
+
+  const criteriaList = el("ol", null, "criteria");
+  if (pair.expected_output && pair.expected_output.trim()) {
+    criteriaList.append(el("li", pair.expected_output));
+  }
+  for (const item of pair.criteria || []) {
+    criteriaList.append(el("li", item));
+  }
+  card.append(criteriaList);
+
+  const columns = el("div", null, "columns");
+  for (const side of ["A", "B"]) {
+    const box = el("div", null, "side");
+    const sideHead = el("div", null, "side-head");
+    sideHead.append(el("span", "Candidate " + side, "side-label"));
+
+    const votes = el("div", null, "votes");
+    const passBtn = el("button", "Pass", "vote");
+    const failBtn = el("button", "Fail", "vote");
+    passBtn.type = "button";
+    failBtn.type = "button";
+    passBtn.dataset.choice = "pass";
+    failBtn.dataset.choice = "fail";
+    const syncVotes = () => {
+      passBtn.setAttribute("aria-pressed", String(pair[side].passed === true));
+      failBtn.setAttribute("aria-pressed", String(pair[side].passed === false));
+    };
+    passBtn.addEventListener("click", () => { pair[side].passed = true; syncVotes(); updateProgress(); });
+    failBtn.addEventListener("click", () => { pair[side].passed = false; syncVotes(); updateProgress(); });
+    syncVotes();
+    votes.append(passBtn, failBtn);
+    sideHead.append(votes);
+    box.append(sideHead);
+
+    const rendered = renders[pair.pair_id] && renders[pair.pair_id][side];
+    if (pair.modality === "visual" && rendered) {
+      const statusBadges = el("div", null, "badges");
+      statusBadges.append(badge("Render: " + rendered.status, rendered.status === "rendered" ? "good" : "bad"));
+      box.append(statusBadges);
+
+      const shots = el("div", null, "shots");
+      for (const cap of rendered.captures || []) {
+        const m = cap.metrics;
+        const shotCard = el("div", null, "shot-card");
+        const caption = el("div", null, "shot-caption");
+        caption.append(el("strong", m.width + " × " + m.height + " px viewport"));
+        const metricsRow = el("div", null, "badges");
+        metricsRow.append(badge("Content " + m.content_width + "×" + m.content_height));
+        metricsRow.append(badge(
+          m.horizontal_overflow_px ? "+" + m.horizontal_overflow_px + "px overflow" : "No h-overflow",
+          m.horizontal_overflow_px ? "bad" : "good"
+        ));
+        metricsRow.append(badge(
+          m.blocked_requests ? m.blocked_requests + " external blocked" : "0 external req",
+          m.blocked_requests ? "bad" : "good"
+        ));
+        if (m.clipped_elements) metricsRow.append(badge(m.clipped_elements + " clipped", "warn"));
+        if (m.overlapping_elements) metricsRow.append(badge(m.overlapping_elements + " overlapping", "warn"));
+        if (m.truncated) metricsRow.append(badge("Tall page truncated", "warn"));
+        metricsRow.append(badge(m.visible_text_chars + " text chars"));
+        caption.append(metricsRow);
+        shotCard.append(caption);
+
+        const frame = el("div", null, "shot-frame");
+        const img = document.createElement("img");
+        img.src = cap.data_url;
+        img.alt = "Candidate " + side + " rendered at " + m.width + "px";
+        img.addEventListener("click", () => {
+          lightboxTitle.textContent = "Pair " + (index + 1) + " · Candidate " + side + " · " + m.width + "×" + m.height + " px";
+          lightboxImg.src = cap.data_url;
+          lightbox.showModal();
+        });
+        frame.append(img);
+        shotCard.append(frame);
+        shots.append(shotCard);
+        shotNodes.push({ width: m.width, node: shotCard });
+      }
+      if (!(rendered.captures || []).length) {
+        shots.append(el("p", "No screenshot captured (" + rendered.status + ").", "meta"));
+      }
+      box.append(shots);
+
+      const details = document.createElement("details");
+      details.append(el("summary", "Inspect raw response text (read-only)"));
+      details.append(el("pre", pair[side].answer, "text-answer"));
+      box.append(details);
+    } else {
+      box.append(el("pre", pair[side].answer, "text-answer"));
+    }
+    columns.append(box);
+  }
+  card.append(columns);
+  app.append(card);
+});
+
+downloadBtn.addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(form, null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = payload.review_filename || "review.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+});
+
+updateProgress();
+</script>
+</body>
+</html>

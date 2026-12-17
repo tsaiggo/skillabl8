@@ -222,14 +222,21 @@ _PROGRAM = re.compile(
 )
 
 
-def review_cases(description: str) -> Suite | None:
+def matches_review(description: str) -> bool:
     """Match general software diagnostics only. A language-specific workflow needs its own cases."""
-    if _EXCLUDE.search(description) or not any(
+    return not _EXCLUDE.search(description) and any(
         _REVIEW.search(clause) or (_DEBUG.search(clause) and _PROGRAM.search(clause))
         for clause in re.split(r"[.!?。！？\n;；]", description)
-    ):
+    )
+
+
+def review_cases(description: str) -> Suite | None:
+    if not matches_review(description):
         return None
-    zh = bool(re.search(r"[\u4e00-\u9fff]", description))
+    return review_suite(bool(re.search(r"[\u4e00-\u9fff]", description)))
+
+
+def review_suite(zh: bool = False) -> Suite:
     tasks = [_target(case, zh) for case in _CASES]
     request = (
         "从这段测试输出中只提取测试函数名，不要文件路径或解释。"
