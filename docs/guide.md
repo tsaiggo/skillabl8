@@ -569,17 +569,22 @@ Command checks **never execute by default** (`--sandbox off`). Explicitly opt in
 
 ## Web evaluation workbench
 
-**Unreleased.** Aggregate every verified experiment in `~/.skillabl8` into an interactive **Skill × Model Matrix**, `v1 → v2` diff comparator, and live Blind Review Studio:
+**Unreleased.** Aggregate every verified experiment in `~/.skillabl8` into an interactive React + Tailwind **Evaluation Workbench** (pre-bundled into a single self-contained HTML asset—zero Node.js required at runtime):
 
 ```sh
 # Launch loopback-only Web workbench (127.0.0.1:8765)
 uv run skillabl8 ui
 
+# Share read-only dashboards on your LAN (operator actions require the printed one-time token)
+uv run skillabl8 ui --lan
+
 # Or export a standalone privacy-safe static HTML matrix/leaderboard site
 uv run skillabl8 ui --export leaderboard.html
 ```
 
-The live server strictly binds to loopback (`127.0.0.1`/`localhost`) with strict CSP headers. Blind grades submitted in the Blind Review Studio are saved with mode `0600` (`workbench_review.json`) and immediately recompute calibrated matrix decisions. Static `--export` uses a strict public allowlist—never exporting raw prompts, answers, host environment details, or local file paths.
+By default the server binds strictly to loopback (`127.0.0.1`/`localhost`) with strict CSP headers. With `--lan`, LAN visitors can browse the **6-Track Overview**, **Skill × Model Matrix**, **Runs**, and **v1 → v2 Compare** in read-only mode without seeing local paths, host credentials, prompts, or answers; unlocking operator mode with the one-time Bearer token enables **Check Studio** (shared packs, author `evals.json`, or two-stage blind universal synthesis with free Stage 1 `CapabilityBrief` preview, live trial feed, and cancellation), **Blind Review**, **LLM Judge**, and persistent defaults saved to `~/.skillabl8/config.toml` (mode `0600`; API keys always stay in environment variables).
+
+Blind grades submitted in Review are saved with mode `0600` (`workbench_review.json`) and immediately recompute calibrated matrix decisions. LLM Judge runs initiated in the workbench (or copied to `<data-dir>/<run-id>/judge.json`) are applied automatically; when both exist, human review takes precedence. Static `--export` (and `/api/export.html`) uses a strict public allowlist—never exporting raw prompts, answers, host environment details, or local paths.
 
 ## Reports
 

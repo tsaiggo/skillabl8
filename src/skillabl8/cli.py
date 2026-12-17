@@ -56,7 +56,12 @@ from .skills import default_roots, resolve_skill, scan
 from .store import Report, Store
 from .suite import load_suite
 from .terminal import ACCENT, MUTED, Terminal
-from .workbench import build_snapshot, create_workbench_server, export_workbench_html
+from .workbench import (
+    build_snapshot,
+    create_workbench_server,
+    detect_lan_ip,
+    export_workbench_html,
+)
 
 
 def _help(command: TyperGroup | TyperCommand, ctx) -> None:
@@ -1580,7 +1585,7 @@ def sandbox_command(as_json: JsonFlag = False) -> None:
 
 
 @app.command(
-    "ui", cls=Command, short_help="Launch local Web workbench or export static Skill × Model site."
+    "ui", cls=Command, short_help="Launch local/LAN Web workbench or export static matrix site."
 )
 def ui_command(
     export: Annotated[
@@ -1594,12 +1599,31 @@ def ui_command(
     ] = None,
     host: Annotated[
         str,
-        typer.Option("--host", metavar="ADDR", help="Loopback bind host (127.0.0.1 or localhost)."),
+        typer.Option(
+            "--host",
+            metavar="ADDR",
+            help="Bind address (loopback by default, or 0.0.0.0 when --lan is enabled).",
+        ),
     ] = "127.0.0.1",
     port: Annotated[
         int,
         typer.Option("--port", min=0, max=65535, metavar="PORT", help="Port for local server."),
     ] = 8765,
+    lan: Annotated[
+        bool,
+        typer.Option(
+            "--lan",
+            help="Expose read-only dashboard on your LAN and protect checks/blind review with a one-time operator token.",
+        ),
+    ] = False,
+    token: Annotated[
+        str | None,
+        typer.Option(
+            "--token",
+            metavar="TOKEN",
+            help="Custom operator token for --lan mode (auto-generated if omitted).",
+        ),
+    ] = None,
     limit: Annotated[
         int,
         typer.Option("--limit", min=1, max=1000, metavar="N", help="Maximum runs to aggregate."),
@@ -1611,7 +1635,7 @@ def ui_command(
     data_dir: DataDir = DEFAULT_DIR,
     as_json: JsonFlag = False,
 ) -> None:
-    """Open the local Web evaluation workbench (127.0.0.1) or export a static leaderboard HTML."""
+    """Open the Web evaluation workbench (loopback or LAN safe mode) or export a static site."""
     with _errors():
         store = Store(data_dir)
         if export is not None:
@@ -1632,16 +1656,36 @@ def ui_command(
                 view.field("HTML", (view.path(dest), ACCENT), literal=True)
             return
 
-        server = create_workbench_server(store, host=host, port=port)
+        if token and not lan:
+            raise ValueError("--token requires --lan.")
+        server = create_workbench_server(store, host=host, port=port, lan=lan, operator_token=token)
         actual_port = server.server_address[1]
-        url = f"http://{host}:{actual_port}"
+        local_url = f"http://127.0.0.1:{actual_port}" if lan else f"http://{host}:{actual_port}"
         view = Terminal()
-        view.header("Workbench", Text("LIVE", style=ACCENT))
-        view.field("URL", (url, ACCENT), literal=True)
+        badge = Text("LAN SAFE", style=ACCENT) if lan else Text("LIVE", style=ACCENT)
+        view.header("Workbench", badge)
+        view.field("Local", (local_url, ACCENT), literal=True)
+        if lan:
+            lan_ip = detect_lan_ip()
+            if lan_ip:
+                view.field("LAN", (f"http://{lan_ip}:{actual_port}", ACCENT), literal=True)
+            else:
+                view.field(
+                    "Bind",
+                    (f"http://{server.server_address[0]}:{actual_port}", ACCENT),
+                    literal=True,
+                )
+            assert server.operator_token is not None
+            view.field("Token", server.operator_token, literal=True)
+            view.line(
+                ("Security  ", MUTED),
+                "LAN viewers see read-only aggregates only. Use Token in UI to unlock checks, blind review, and judge.",
+            )
+        else:
+            view.line(("Press Ctrl+C to stop. ", MUTED), "Bound to loopback only.")
         view.field("Data", view.path(store.root), literal=True)
-        view.line(("Press Ctrl+C to stop. ", MUTED), "Bound to loopback only.")
         if not no_open:
-            webbrowser.open(url)
+            webbrowser.open(local_url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

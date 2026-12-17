@@ -47,10 +47,11 @@ h2 { margin:24px 0 10px; font-size:16px; font-weight:650 }
 .fill.base { background:var(--neutral) }
 .fill.v1 { background:var(--attention) }
 .fill.v2 { background:var(--positive) }
-.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin:12px 0 }
-.kpi { padding:10px 12px; background:var(--soft); border-radius:8px }
-.kpi dt { font-size:11px; color:var(--sub) }
-.kpi dd { margin:3px 0 0; font:600 13px var(--mono) }
+.stats { display:flex; flex-wrap:wrap; gap:8px 18px; margin:12px 0 0; padding:0; list-style:none }
+.stats li { display:flex; flex-direction:column; gap:2px; min-width:8.5rem }
+.stats span { font-size:12px; color:var(--sub) }
+.stats b { font:600 13px/1.4 var(--mono) }
+h1, h2, p { text-wrap: pretty }
 table { width:100%; border-collapse:collapse; margin-top:10px; font:12px/1.45 var(--mono) }
 th,td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right }
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2) { text-align:left }
@@ -100,14 +101,14 @@ for (const model of DATA.models) {
       <div class="bar-row"><span>v1</span><div class="track"><div class="fill v1" style="width:${(c.v1_rate||0)*100}%"></div></div><span>${pct(c.v1_rate)}</span></div>
       <div class="bar-row"><span>v2</span><div class="track"><div class="fill v2" style="width:${(c.v2_rate||0)*100}%"></div></div><span>${pct(c.v2_rate)}</span></div>
     </div>
-    <dl class="kpis">
-      <div class="kpi"><dt>v2 vs v1 Delta</dt><dd>${pp(c.v2_vs_v1_delta)} ${c.v2_vs_v1_p_value!=null ? `(p=${c.v2_vs_v1_p_value.toPrecision(2)})` : ""}</dd></div>
-      <div class="kpi"><dt>Lift Change</dt><dd>${pp(c.v1_lift)} → ${pp(c.v2_lift)}</dd></div>
-      <div class="kpi"><dt>Verified Reads</dt><dd>${pct(c.read_rate_v1)} → ${pct(c.read_rate_v2)}</dd></div>
-      <div class="kpi"><dt>Tokens (v2 - v1)</dt><dd>${num(c.tokens_delta_v2_vs_v1, "tok")}</dd></div>
-      <div class="kpi"><dt>Latency (v2 - v1)</dt><dd>${num(c.latency_delta_ms_v2_vs_v1, "ms")}</dd></div>
-      <div class="kpi"><dt>Transitions</dt><dd>+${c.improved_tasks.length} / -${c.regressed_tasks.length} / =${c.unchanged_tasks.length}</dd></div>
-    </dl>
+    <ul class="stats">
+      <li><span>v2 − v1</span><b>${pp(c.v2_vs_v1_delta)} ${c.v2_vs_v1_p_value!=null ? `(p=${c.v2_vs_v1_p_value.toPrecision(2)})` : ""}</b></li>
+      <li><span>Lift</span><b>${pp(c.v1_lift)} → ${pp(c.v2_lift)}</b></li>
+      <li><span>Verified reads</span><b>${pct(c.read_rate_v1)} → ${pct(c.read_rate_v2)}</b></li>
+      <li><span>Tokens, v2 − v1</span><b>${num(c.tokens_delta_v2_vs_v1, "tok")}</b></li>
+      <li><span>Latency, v2 − v1</span><b>${num(c.latency_delta_ms_v2_vs_v1, "ms")}</b></li>
+      <li><span>Task changes</span><b>+${c.improved_tasks.length} / −${c.regressed_tasks.length} / =${c.unchanged_tasks.length}</b></li>
+    </ul>
     <table>
       <thead><tr><th>Task</th><th>Kind</th><th>Base</th><th>v1</th><th>v2</th><th>v2 - v1</th><th>Status</th></tr></thead>
       <tbody>

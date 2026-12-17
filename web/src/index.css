@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: var(--sb-canvas);
+  --color-surface: var(--sb-surface);
+  --color-surface-2: var(--sb-surface-2);
+  --color-border: var(--sb-border);
+  --color-border-strong: var(--sb-border-strong);
+  --color-ink: var(--sb-ink);
+  --color-ink-muted: var(--sb-ink-muted);
+  --color-ink-subtle: var(--sb-ink-subtle);
+  --color-accent: var(--sb-accent);
+  --color-good: var(--sb-good);
+  --color-good-soft: var(--sb-good-soft);
+  --color-retire: var(--sb-retire);
+  --color-retire-soft: var(--sb-retire-soft);
+  --color-bad: var(--sb-bad);
+  --color-bad-soft: var(--sb-bad-soft);
+  --color-warn: var(--sb-warn);
+  --color-warn-soft: var(--sb-warn-soft);
+  --font-sans: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --sb-canvas: #f5f7f9;
+  --sb-surface: #ffffff;
+  --sb-surface-2: #edf2f5;
+  --sb-border: #e1e8ed;
+  --sb-border-strong: #c6d3dc;
+  --sb-ink: #0f1b24;
+  --sb-ink-muted: #465b69;
+  --sb-ink-subtle: #718796;
+  --sb-accent: #0284c7;
+  --sb-good: #057a55;
+  --sb-good-soft: #e6f6ef;
+  --sb-retire: #0369a1;
+  --sb-retire-soft: #e6f3fb;
+  --sb-bad: #c81e1e;
+  --sb-bad-soft: #fdecec;
+  --sb-warn: #a16207;
+  --sb-warn-soft: #fef6e4;
+}
+
+.dark {
+  color-scheme: dark;
+  --sb-canvas: #0b1116;
+  --sb-surface: #121b22;
+  --sb-surface-2: #19252f;
+  --sb-border: #23323e;
+  --sb-border-strong: #354a5a;
+  --sb-ink: #ecf3f7;
+  --sb-ink-muted: #9eb2c0;
+  --sb-ink-subtle: #6e8595;
+  --sb-accent: #38bdf8;
+  --sb-good: #34d399;
+  --sb-good-soft: rgba(16, 185, 129, 0.14);
+  --sb-retire: #38bdf8;
+  --sb-retire-soft: rgba(56, 189, 248, 0.14);
+  --sb-bad: #f87171;
+  --sb-bad-soft: rgba(248, 113, 113, 0.14);
+  --sb-warn: #fbbf24;
+  --sb-warn-soft: rgba(251, 191, 36, 0.15);
+}
+
+html, body {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+/* Subtle custom scrollbars for matrix & drawers */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--sb-border-strong);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

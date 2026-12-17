@@ -10,3 +10,5 @@ build/
 .env
 .coverage
 .skillabl8/
+web/node_modules/
+web/dist/
