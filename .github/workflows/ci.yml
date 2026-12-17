@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: false
+
+      - name: Lint, format, typecheck, and test
+        run: |
+          uv sync --locked
+          uv run --no-sync ruff check src tests
+          uv run --no-sync ruff format --check src tests
+          uv run --no-sync pyright
+          uv run --no-sync pytest -q
+
+      - name: Build wheel and verify offline CLI + 6-track workbench export
+        shell: bash
+        run: |
+          uv build --no-sources
+          wheel=("$PWD"/dist/*.whl)
+          cd "$RUNNER_TEMP"
+          uvx --isolated --from "${wheel[0]}" skillabl8 demo --workbench --html workbench.html --json |
+            jq -e '.agent == "demo" and .mode == "workbench" and .tracks == 6 and (.runs | length) == 7'
+          test -s workbench.html
