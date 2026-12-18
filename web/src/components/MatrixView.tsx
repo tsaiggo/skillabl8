@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Search } from "lucide-react";
 import type { Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
 import { TRACK_META, fmtDeltaNum, fmtPp, ppTooltip, t } from "../i18n";
-import { describeModel } from "../modelMeta";
+import { describeModel, groupModelsByProvider } from "../modelMeta";
 import { TrackBadge } from "./Badges";
 import { type GatePerspective, SkillGateStage } from "./SkillGateStage";
 
@@ -20,6 +20,7 @@ function matchesAction(action: string, filter: ActionFilter): boolean {
 function shortModelChipLabel(model: string): string {
   const clean = model.includes(":") ? model.split(":").slice(1).join(":") : model;
   if (clean.startsWith("atlas-")) return clean.slice("atlas-".length);
+  if (clean.startsWith("orion-")) return clean.slice("orion-".length);
   if (clean.length <= 12) return clean;
   return clean.replace(/^claude-/, "").replace(/^gemini-/, "").slice(0, 12);
 }
@@ -124,12 +125,14 @@ export function MatrixView({
   query,
   onQueryChange,
   filterTrack,
+  filterProvider,
   filterAction,
   canOperate,
   onPerspectiveChange,
   onSelectSkill,
   onSelectModel,
   onFilterTrack,
+  onFilterProvider,
   onFilterAction,
   onSelectCell,
   onGoCheck,
@@ -146,12 +149,14 @@ export function MatrixView({
   query: string;
   onQueryChange: (q: string) => void;
   filterTrack: TrackId | "all";
+  filterProvider: string;
   filterAction: ActionFilter;
   canOperate: boolean;
   onPerspectiveChange: (p: GatePerspective) => void;
   onSelectSkill: (skill: string) => void;
   onSelectModel: (model: string) => void;
   onFilterTrack: (track: TrackId | "all") => void;
+  onFilterProvider: (providerId: string) => void;
   onFilterAction: (action: ActionFilter) => void;
   onSelectCell: (skill: string, model: string, cell: MatrixCell) => void;
   onGoCheck: () => void;
@@ -160,9 +165,42 @@ export function MatrixView({
   onInspectCase: (runId: string, model: string, taskId: string) => void;
   onInspectSuite: (runId: string) => void;
 }) {
-  const { kpis } = snapshot;
-  const totalCells = kpis.keep_cells + kpis.retire_cells + kpis.remove_cells + kpis.review_cells;
   const q = query.trim().toLowerCase();
+
+  const providerGroups = useMemo(
+    () => groupModelsByProvider(snapshot.models),
+    [snapshot.models],
+  );
+  const visibleGroups = useMemo(
+    () =>
+      filterProvider === "all"
+        ? providerGroups
+        : providerGroups.filter((g) => g.providerId === filterProvider),
+    [providerGroups, filterProvider],
+  );
+  const visibleModels = useMemo(
+    () => visibleGroups.flatMap((g) => g.models),
+    [visibleGroups],
+  );
+
+  // Dynamic verdict counts for the active provider filter
+  const providerCounts = useMemo(() => {
+    let keep = 0;
+    let retire = 0;
+    let remove = 0;
+    let review = 0;
+    for (const sk of snapshot.skills) {
+      for (const m of visibleModels) {
+        const cell = snapshot.matrix[sk]?.[m];
+        if (!cell) continue;
+        if (cell.action === "keep" || cell.action === "install") keep += 1;
+        else if (cell.action === "retire") retire += 1;
+        else if (cell.action === "remove") remove += 1;
+        else review += 1;
+      }
+    }
+    return { total: keep + retire + remove + review, keep, retire, remove, review };
+  }, [snapshot.skills, snapshot.matrix, visibleModels]);
 
   const [sortBy, setSortBy] = useState<SortKey>("lift");
   const [sortDesc, setSortDesc] = useState(true);
@@ -181,7 +219,7 @@ export function MatrixView({
       .map((skill) => {
         const track = snapshot.skill_tracks[skill] ?? "workflow";
         const rowMap = snapshot.matrix[skill] ?? {};
-        const modelCells = snapshot.models
+        const modelCells = visibleModels
           .map((m) => (rowMap[m] ? { model: m, cell: rowMap[m] } : null))
           .filter((x): x is { model: string; cell: MatrixCell } => x !== null);
 
@@ -216,7 +254,11 @@ export function MatrixView({
         return (
           r.skill.toLowerCase().includes(q) ||
           r.track.toLowerCase().includes(q) ||
-          r.modelCells.some((mc) => mc.model.toLowerCase().includes(q))
+          r.modelCells.some(
+            (mc) =>
+              mc.model.toLowerCase().includes(q) ||
+              describeModel(mc.model).provider.toLowerCase().includes(q),
+          )
         );
       });
 
@@ -233,14 +275,14 @@ export function MatrixView({
       return sortDesc ? -cmp : cmp;
     });
     return out;
-  }, [snapshot.skills, snapshot.skill_tracks, snapshot.matrix, snapshot.models, filterTrack, filterAction, q, sortBy, sortDesc, lang]);
+  }, [snapshot.skills, snapshot.skill_tracks, snapshot.matrix, visibleModels, filterTrack, filterAction, q, sortBy, sortDesc, lang]);
 
   const verdictPills: Array<{ id: ActionFilter; label: string; count: number; dot?: string }> = [
-    { id: "all", label: lang === "zh" ? "全部" : "All", count: totalCells },
-    { id: "keep", label: "Pass", count: kpis.keep_cells, dot: "bg-good" },
-    { id: "retire", label: "Retire", count: kpis.retire_cells, dot: "bg-retire" },
-    { id: "remove", label: "Block", count: kpis.remove_cells, dot: "bg-bad" },
-    { id: "review", label: "Review", count: kpis.review_cells, dot: "bg-warn" },
+    { id: "all", label: lang === "zh" ? "全部" : "All", count: providerCounts.total },
+    { id: "keep", label: "Pass", count: providerCounts.keep, dot: "bg-good" },
+    { id: "retire", label: "Retire", count: providerCounts.retire, dot: "bg-retire" },
+    { id: "remove", label: "Block", count: providerCounts.remove, dot: "bg-bad" },
+    { id: "review", label: "Review", count: providerCounts.review, dot: "bg-warn" },
   ];
 
   const SortIcon = sortDesc ? ArrowDown : ArrowUp;
@@ -254,10 +296,12 @@ export function MatrixView({
         perspective={perspective}
         activeSkill={activeSkill}
         activeModel={activeModel}
+        filterProvider={filterProvider}
         canOperate={canOperate}
         onPerspectiveChange={onPerspectiveChange}
         onSelectSkill={onSelectSkill}
         onSelectModel={onSelectModel}
+        onFilterProvider={onFilterProvider}
         onOpenReview={onOpenReview}
         onOpenJudge={onOpenJudge}
         onInspectCase={onInspectCase}
@@ -273,20 +317,42 @@ export function MatrixView({
             </h2>
             <p className="mt-0.5 text-xs text-ink-muted">
               {lang === "zh"
-                ? "按跨模型平均 Lift 排序；点击任意模型芯片可立即联动上方 Gate 与证据条（pp = 百分点）。"
-                : "Ranked by cross-model average lift; click any model chip to sync the Gate above (pp = percentage points)."}
+                ? "按所选 Provider 的跨模型平均 Lift 排序；点击任意模型芯片可立即联动上方 Gate（pp = 百分点）。"
+                : "Ranked by cross-model average lift for the active provider; click any model chip to sync the Gate (pp = percentage points)."}
             </p>
           </div>
 
-          <div className="relative w-48 sm:w-56">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => onQueryChange(e.target.value)}
-              placeholder={lang === "zh" ? "搜索 Skill / Model…" : "Search skills, models…"}
-              className="w-full rounded-full border border-border bg-surface py-1.5 pr-3 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {providerGroups.length > 1 && (
+              <select
+                value={filterProvider}
+                onChange={(e) => onFilterProvider(e.target.value)}
+                aria-label="Filter by model provider"
+                className="rounded-full border border-border bg-surface px-3 py-1.5 font-mono text-[11px] font-medium text-ink focus:border-ink focus:outline-none"
+              >
+                <option value="all">
+                  {lang === "zh"
+                    ? `全部 Provider (${providerGroups.length})`
+                    : `All Providers (${providerGroups.length})`}
+                </option>
+                {providerGroups.map((g) => (
+                  <option key={g.providerId} value={g.providerId}>
+                    {g.provider} ({g.models.length})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="relative w-44 sm:w-52">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => onQueryChange(e.target.value)}
+                placeholder={lang === "zh" ? "搜索 Skill / Model…" : "Search skills, models…"}
+                className="w-full rounded-full border border-border bg-surface py-1.5 pr-3 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+              />
+            </div>
           </div>
         </div>
 
@@ -488,29 +554,49 @@ export function MatrixView({
                         </div>
                       </td>
 
-                      {/* Per-Model Interactive Heat Chips */}
+                      {/* Per-Model Interactive Heat Chips Grouped by Provider */}
                       <td className="px-4 py-4 align-middle">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {row.modelCells.map(({ model, cell }) => {
-                            const selectedChip =
-                              row.skill === activeSkill && model === activeModel;
-                            const basePct = Math.round((cell.baseline_rate ?? 0) * 100);
-                            const enPct = Math.round((cell.enabled_rate ?? 0) * 100);
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                          {visibleGroups.map((group) => {
+                            const groupCells = row.modelCells.filter((mc) =>
+                              group.models.includes(mc.model),
+                            );
+                            if (!groupCells.length) return null;
                             return (
-                              <button
-                                key={model}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSelectCell(row.skill, model, cell);
-                                }}
-                                title={`${model}: ${fmtPp(cell.target_delta)} (${basePct}% → ${enPct}%) · ${cell.action.toUpperCase()}`}
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-transform hover:scale-[1.03] ${chipToneClass(cell)} ${
-                                  selectedChip ? "ring-2 ring-ink ring-offset-1 ring-offset-surface" : ""
-                                }`}
+                              <div
+                                key={group.providerId}
+                                className="inline-flex items-center gap-1"
                               >
-                                <span>{shortModelChipLabel(model)}</span>
-                              </button>
+                                {visibleGroups.length > 1 && (
+                                  <span className="mr-0.5 font-mono text-[9.5px] text-ink-subtle">
+                                    {group.provider}
+                                  </span>
+                                )}
+                                {groupCells.map(({ model, cell }) => {
+                                  const selectedChip =
+                                    row.skill === activeSkill && model === activeModel;
+                                  const basePct = Math.round((cell.baseline_rate ?? 0) * 100);
+                                  const enPct = Math.round((cell.enabled_rate ?? 0) * 100);
+                                  return (
+                                    <button
+                                      key={model}
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onSelectCell(row.skill, model, cell);
+                                      }}
+                                      title={`${group.provider} · ${model}: ${fmtPp(cell.target_delta)} (${basePct}% → ${enPct}%) · ${cell.action.toUpperCase()}`}
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-transform hover:scale-[1.03] ${chipToneClass(cell)} ${
+                                        selectedChip
+                                          ? "ring-2 ring-ink ring-offset-1 ring-offset-surface"
+                                          : ""
+                                      }`}
+                                    >
+                                      <span>{shortModelChipLabel(model)}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             );
                           })}
                         </div>

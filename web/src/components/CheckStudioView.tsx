@@ -23,6 +23,7 @@ import type {
   WorkbenchConfig,
 } from "../types";
 import { TRACK_META, t } from "../i18n";
+import { PROVIDER_QUICK_MODELS } from "../modelMeta";
 import { TrackBadge } from "./Badges";
 
 type CheckSource = "benchmark" | "author" | "universal";
@@ -53,6 +54,7 @@ export function CheckStudioView({
   const [provider, setProvider] = useState(config.default_provider);
   const [baseUrl, setBaseUrl] = useState(config.default_base_url);
   const [models, setModels] = useState<string[]>(config.default_models.slice(0, 4));
+  const [quickProvider, setQuickProvider] = useState<string>(PROVIDER_QUICK_MODELS[0].providerId);
   const [modelDraft, setModelDraft] = useState("");
   const [runs, setRuns] = useState(config.default_runs || 1);
   const [retries, setRetries] = useState(config.default_retries ?? 2);
@@ -602,6 +604,53 @@ export function CheckStudioView({
                 </label>
               </div>
             )}
+
+            {/* Provider-Grouped Quick Model Picker */}
+            <div className="space-y-2 rounded-xl border border-border bg-canvas/55 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-muted">
+                  {lang === "zh" ? "按 Provider 快捷选模型" : "Quick-pick models by Provider"}
+                </span>
+                <div className="flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
+                  {PROVIDER_QUICK_MODELS.map((grp) => (
+                    <button
+                      key={grp.providerId}
+                      type="button"
+                      onClick={() => setQuickProvider(grp.providerId)}
+                      className={`rounded-md px-2 py-0.5 transition-colors ${
+                        quickProvider === grp.providerId
+                          ? "bg-ink font-semibold text-surface"
+                          : "text-ink-muted hover:text-ink"
+                      }`}
+                    >
+                      {grp.provider}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  PROVIDER_QUICK_MODELS.find((g) => g.providerId === quickProvider)?.models ?? []
+                ).map((m) => {
+                  const active = models.includes(m);
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => toggleFavoriteModel(m)}
+                      className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                        active
+                          ? "border-ink bg-surface font-semibold text-ink"
+                          : "border-border bg-surface/70 text-ink-muted hover:border-border-strong hover:text-ink"
+                      }`}
+                    >
+                      {active ? "✓ " : "+ "}
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Favorite models quick chips */}
             {config.default_models.length > 0 && (

@@ -24,6 +24,7 @@ import type {
   WorkbenchSnapshot,
 } from "./types";
 import { t } from "./i18n";
+import { describeModel } from "./modelMeta";
 import { type ActionFilter, MatrixView } from "./components/MatrixView";
 import { type GatePerspective } from "./components/SkillGateStage";
 import { type CaseDrawerTarget, CaseEvidenceDrawer } from "./components/CaseEvidenceDrawer";
@@ -74,6 +75,7 @@ export function App({ boot }: { boot: BootPayload }) {
   const [activeModel, setActiveModel] = useState(boot.snapshot.models[0] ?? "");
   const [query, setQuery] = useState("");
   const [filterTrack, setFilterTrack] = useState<TrackId | "all">("all");
+  const [filterProvider, setFilterProvider] = useState<string>("all");
   const [filterAction, setFilterAction] = useState<ActionFilter>("all");
   const [inspected, setInspected] = useState<InspectedSelection | null>(null);
   const [caseTarget, setCaseTarget] = useState<CaseDrawerTarget | null>(null);
@@ -123,6 +125,18 @@ export function App({ boot }: { boot: BootPayload }) {
       setActiveModel(snapshot.models[0]);
     }
   }, [snapshot.skills, snapshot.models, activeSkill, activeModel]);
+
+  useEffect(() => {
+    if (filterProvider === "all") return;
+    const matching = snapshot.models.filter(
+      (m) => describeModel(m).providerId === filterProvider,
+    );
+    if (matching.length === 0) {
+      setFilterProvider("all");
+    } else if (!matching.includes(activeModel)) {
+      setActiveModel(matching[0]);
+    }
+  }, [filterProvider, snapshot.models, activeModel]);
 
   useEffect(() => {
     if (!boot.live || !boot.lan || authorized) return;
@@ -546,12 +560,14 @@ export function App({ boot }: { boot: BootPayload }) {
               query={query}
               onQueryChange={setQuery}
               filterTrack={filterTrack}
+              filterProvider={filterProvider}
               filterAction={filterAction}
               canOperate={canOperate}
               onPerspectiveChange={setPerspective}
               onSelectSkill={setActiveSkill}
               onSelectModel={setActiveModel}
               onFilterTrack={setFilterTrack}
+              onFilterProvider={setFilterProvider}
               onFilterAction={setFilterAction}
               onSelectCell={handleSelectCell}
               onGoCheck={() => selectTab("check")}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowUpRight, Eye, RotateCw, Scale } from "lucide-react";
 import type { DecisionAction, Language, MatrixCell, WorkbenchSnapshot } from "../types";
 import { fmtDeltaNum, fmtPct, fmtPp, ppTooltip, t } from "../i18n";
-import { describeModel } from "../modelMeta";
+import { describeModel, groupModelsByProvider } from "../modelMeta";
 import { ActionBadge, ActionDot, actionTone } from "./Badges";
 
 export type GatePerspective = "skill" | "model";
@@ -91,10 +91,12 @@ export function SkillGateStage({
   perspective,
   activeSkill,
   activeModel,
+  filterProvider,
   canOperate,
   onPerspectiveChange,
   onSelectSkill,
   onSelectModel,
+  onFilterProvider,
   onOpenReview,
   onOpenJudge,
   onInspectCase,
@@ -105,19 +107,35 @@ export function SkillGateStage({
   perspective: GatePerspective;
   activeSkill: string;
   activeModel: string;
+  filterProvider: string;
   canOperate: boolean;
   onPerspectiveChange: (p: GatePerspective) => void;
   onSelectSkill: (skill: string) => void;
   onSelectModel: (model: string) => void;
+  onFilterProvider: (providerId: string) => void;
   onOpenReview: (runId: string) => void;
   onOpenJudge: (runId: string) => void;
   onInspectCase: (runId: string, model: string, taskId: string) => void;
   onInspectSuite: (runId: string) => void;
 }) {
   const skills = snapshot.skills;
-  const models = snapshot.models;
+  const providerGroups = useMemo(
+    () => groupModelsByProvider(snapshot.models),
+    [snapshot.models],
+  );
+  const visibleGroups = useMemo(
+    () =>
+      filterProvider === "all"
+        ? providerGroups
+        : providerGroups.filter((g) => g.providerId === filterProvider),
+    [providerGroups, filterProvider],
+  );
+  const models = useMemo(
+    () => visibleGroups.flatMap((g) => g.models),
+    [visibleGroups],
+  );
   const activeRow = snapshot.matrix[activeSkill] ?? {};
-  const selectedCell: MatrixCell | undefined = activeRow[activeModel] ?? Object.values(activeRow)[0];
+  const selectedCell: MatrixCell | undefined = activeRow[activeModel] ?? activeRow[models[0]];
 
   const [pulseSeq, setPulseSeq] = useState(1);
   const [gateTick, setGateTick] = useState(false);
@@ -232,7 +250,7 @@ export function SkillGateStage({
       ro.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [measure, activeSkill, activeModel, perspective]);
+  }, [measure, activeSkill, activeModel, perspective, filterProvider]);
 
   // Smooth bidirectional 60fps packet animation
   useEffect(() => {
@@ -750,116 +768,163 @@ export function SkillGateStage({
             </button>
           </div>
 
-          {/* RIGHT COLUMN: Models */}
+          {/* RIGHT COLUMN: Models Grouped by Provider */}
           <div>
-            <div className="mb-2.5 flex items-center justify-between px-1 font-mono text-[10px] tracking-widest text-ink-subtle uppercase">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1 font-mono text-[10px] tracking-widest text-ink-subtle uppercase">
               <span>{lang === "zh" ? "MODELS · 点击反查" : "MODELS · REVERSE"}</span>
-              <span>{models.length}</span>
-            </div>
-            <div className="space-y-2.5">
-              {models.map((m) => {
-                const cell = activeRow[m];
-                const meta = describeModel(m);
-                const mStat = modelStats[m];
-                const kind = cell ? verdictKind(cell.action) : "keep";
-                const tone = cell ? actionTone(cell.action) : actionTone("keep");
-                const isFocusedModel = perspective === "model" && m === activeModel;
-                const isSelectedPair = perspective === "skill" && m === activeModel;
-                const basePct = Math.max(0, Math.min(100, (cell?.baseline_rate ?? 0) * 100));
-                const enPct = Math.max(0, Math.min(100, (cell?.enabled_rate ?? 0) * 100));
-
-                return (
+              {providerGroups.length > 1 ? (
+                <div className="flex items-center gap-2">
                   <button
-                    key={m}
-                    ref={(el) => {
-                      modelRefs.current[m] = el;
-                    }}
                     type="button"
-                    onClick={() => clickModel(m)}
-                    className={`node-card group relative flex w-full flex-col overflow-hidden rounded-xl border bg-surface px-4 py-3 text-left transition-all ${
-                      isFocusedModel
-                        ? "border-ink ring-1 ring-ink"
-                        : isSelectedPair
-                          ? "border-border-strong ring-1 ring-ink/15"
-                          : perspective === "model"
-                            ? "border-border opacity-60 hover:opacity-100"
-                            : "border-border hover:border-border-strong"
-                    } ${perspective === "skill" && phaseReached && kind === "remove" ? "anim-hit" : ""}`}
+                    onClick={() => {
+                      onFilterProvider("all");
+                      setPulseSeq((n) => n + 1);
+                    }}
+                    className={`transition-colors ${
+                      filterProvider === "all"
+                        ? "font-bold text-ink underline underline-offset-4"
+                        : "text-ink-subtle hover:text-ink"
+                    }`}
                   >
-                    {/* Crisp 3px Left Status Accent */}
-                    <span
-                      className={`absolute inset-y-0 left-0 w-[3px] ${
-                        perspective === "model"
-                          ? isFocusedModel
-                            ? "bg-ink"
-                            : "bg-border"
-                          : tone.bar
-                      }`}
-                    />
-
-                    <div className="flex items-baseline justify-between gap-2 pl-1">
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-[12.5px] font-semibold text-ink">
-                          {m}
-                        </div>
-                        <div className="font-mono text-[9.5px] text-ink-subtle">
-                          {meta.tier ?? meta.provider}
-                        </div>
-                      </div>
-
-                      {perspective === "skill" && cell ? (
-                        <span
-                          title={ppTooltip(lang)}
-                          className={`shrink-0 font-mono text-[15px] font-bold tracking-tight ${
-                            (cell.target_delta ?? 0) > 0
-                              ? "text-good"
-                              : (cell.target_delta ?? 0) < 0
-                                ? "text-bad"
-                                : "text-ink"
-                          }`}
-                        >
-                          {fmtPp(cell.target_delta)}
-                        </span>
-                      ) : (
-                        <span
-                          title={ppTooltip(lang)}
-                          className={`shrink-0 font-mono text-[14px] font-bold tracking-tight ${
-                            (mStat?.avgDelta ?? 0) > 0
-                              ? "text-good"
-                              : (mStat?.avgDelta ?? 0) < 0
-                                ? "text-bad"
-                                : "text-ink"
-                          }`}
-                        >
-                          {fmtPp(mStat?.avgDelta)}
-                        </span>
-                      )}
-                    </div>
-
-                    {perspective === "skill" && cell ? (
-                      <div className="mt-2.5 flex items-center justify-between gap-2 pl-1 font-mono text-[10px] text-ink-subtle">
-                        <span>
-                          {Math.round(basePct)}% → {Math.round(enPct)}%
-                        </span>
-                        <ActionDot action={cell.action} lang={lang} />
-                      </div>
-                    ) : (
-                      <div className="mt-2 flex items-center gap-2.5 pl-1 font-mono text-[10px] text-ink-subtle">
-                        <span className="text-good">{mStat?.pass ?? 0} pass</span>
-                        {(mStat?.retire ?? 0) > 0 && (
-                          <span className="text-retire">{mStat.retire} retire</span>
-                        )}
-                        {(mStat?.block ?? 0) > 0 && (
-                          <span className="text-bad">{mStat.block} block</span>
-                        )}
-                        {(mStat?.review ?? 0) > 0 && (
-                          <span className="text-warn">{mStat.review} review</span>
-                        )}
-                      </div>
-                    )}
+                    All
                   </button>
-                );
-              })}
+                  {providerGroups.map((g) => (
+                    <button
+                      key={g.providerId}
+                      type="button"
+                      onClick={() => {
+                        onFilterProvider(g.providerId);
+                        setPulseSeq((n) => n + 1);
+                      }}
+                      className={`transition-colors ${
+                        filterProvider === g.providerId
+                          ? "font-bold text-ink underline underline-offset-4"
+                          : "text-ink-subtle hover:text-ink"
+                      }`}
+                    >
+                      {g.provider}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span>{models.length}</span>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {visibleGroups.map((group) => (
+                <div key={group.providerId} className="space-y-2">
+                  {providerGroups.length > 1 && filterProvider === "all" && (
+                    <div className="flex items-center gap-2 px-1 font-mono text-[9.5px] font-semibold tracking-widest text-ink-subtle uppercase">
+                      <span>{group.provider}</span>
+                      <span className="h-[1px] flex-1 bg-border/70" />
+                    </div>
+                  )}
+
+                  {group.models.map((m) => {
+                    const cell = activeRow[m];
+                    const meta = describeModel(m);
+                    const mStat = modelStats[m];
+                    const kind = cell ? verdictKind(cell.action) : "keep";
+                    const tone = cell ? actionTone(cell.action) : actionTone("keep");
+                    const isFocusedModel = perspective === "model" && m === activeModel;
+                    const isSelectedPair = perspective === "skill" && m === activeModel;
+                    const basePct = Math.max(0, Math.min(100, (cell?.baseline_rate ?? 0) * 100));
+                    const enPct = Math.max(0, Math.min(100, (cell?.enabled_rate ?? 0) * 100));
+
+                    return (
+                      <button
+                        key={m}
+                        ref={(el) => {
+                          modelRefs.current[m] = el;
+                        }}
+                        type="button"
+                        onClick={() => clickModel(m)}
+                        className={`node-card group relative flex w-full flex-col overflow-hidden rounded-xl border bg-surface px-4 py-2.5 text-left transition-all ${
+                          isFocusedModel
+                            ? "border-ink ring-1 ring-ink"
+                            : isSelectedPair
+                              ? "border-border-strong ring-1 ring-ink/15"
+                              : perspective === "model"
+                                ? "border-border opacity-60 hover:opacity-100"
+                                : "border-border hover:border-border-strong"
+                        } ${perspective === "skill" && phaseReached && kind === "remove" ? "anim-hit" : ""}`}
+                      >
+                        <span
+                          className={`absolute inset-y-0 left-0 w-[3px] ${
+                            perspective === "model"
+                              ? isFocusedModel
+                                ? "bg-ink"
+                                : "bg-border"
+                              : tone.bar
+                          }`}
+                        />
+
+                        <div className="flex items-baseline justify-between gap-2 pl-1">
+                          <div className="min-w-0">
+                            <div className="truncate font-mono text-[12.5px] font-semibold text-ink">
+                              {m}
+                            </div>
+                            <div className="font-mono text-[9.5px] text-ink-subtle">
+                              {meta.tier ?? meta.provider}
+                            </div>
+                          </div>
+
+                          {perspective === "skill" && cell ? (
+                            <span
+                              title={ppTooltip(lang)}
+                              className={`shrink-0 font-mono text-[15px] font-bold tracking-tight ${
+                                (cell.target_delta ?? 0) > 0
+                                  ? "text-good"
+                                  : (cell.target_delta ?? 0) < 0
+                                    ? "text-bad"
+                                    : "text-ink"
+                              }`}
+                            >
+                              {fmtPp(cell.target_delta)}
+                            </span>
+                          ) : (
+                            <span
+                              title={ppTooltip(lang)}
+                              className={`shrink-0 font-mono text-[14px] font-bold tracking-tight ${
+                                (mStat?.avgDelta ?? 0) > 0
+                                  ? "text-good"
+                                  : (mStat?.avgDelta ?? 0) < 0
+                                    ? "text-bad"
+                                    : "text-ink"
+                              }`}
+                            >
+                              {fmtPp(mStat?.avgDelta)}
+                            </span>
+                          )}
+                        </div>
+
+                        {perspective === "skill" && cell ? (
+                          <div className="mt-2 flex items-center justify-between gap-2 pl-1 font-mono text-[10px] text-ink-subtle">
+                            <span>
+                              {Math.round(basePct)}% → {Math.round(enPct)}%
+                            </span>
+                            <ActionDot action={cell.action} lang={lang} />
+                          </div>
+                        ) : (
+                          <div className="mt-1.5 flex items-center gap-2.5 pl-1 font-mono text-[10px] text-ink-subtle">
+                            <span className="text-good">{mStat?.pass ?? 0} pass</span>
+                            {(mStat?.retire ?? 0) > 0 && (
+                              <span className="text-retire">{mStat.retire} retire</span>
+                            )}
+                            {(mStat?.block ?? 0) > 0 && (
+                              <span className="text-bad">{mStat.block} block</span>
+                            )}
+                            {(mStat?.review ?? 0) > 0 && (
+                              <span className="text-warn">{mStat.review} review</span>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           </div>
         </div>

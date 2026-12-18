@@ -100,7 +100,11 @@ def comparison() -> tuple[Agent, Experiment]:
     )
 
 
-_WORKBENCH_MODELS = ["atlas-v1", "atlas-v2", "atlas-mini"]
+_WORKBENCH_MODELS = ["atlas-mini", "atlas-v1", "atlas-v2", "orion-pro"]
+_WORKBENCH_TOKENS = {
+    **_TOKENS,
+    "orion-pro": ((392, 498), (64, 54)),
+}
 # Per-track simulated pass counts out of 6 targets: (base_passes, enabled_passes) per model.
 _WORKBENCH_SPECS: tuple[
     tuple[TrackId, str, str, dict[str, tuple[int, int]], dict[str, bool]], ...
@@ -109,43 +113,43 @@ _WORKBENCH_SPECS: tuple[
         "knowledge",
         "react-best-practices",
         "React and Next.js performance guidelines.",
-        {"atlas-v1": (1, 6), "atlas-v2": (6, 6), "atlas-mini": (1, 5)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+        {"atlas-v1": (1, 6), "atlas-v2": (6, 6), "atlas-mini": (1, 5), "orion-pro": (6, 6)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True, "orion-pro": True},
     ),
     (
         "workflow",
         "systematic-debugging",
         "Root-cause debugging workflow before patching.",
-        {"atlas-v1": (1, 5), "atlas-v2": (2, 6), "atlas-mini": (2, 3)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+        {"atlas-v1": (1, 5), "atlas-v2": (2, 6), "atlas-mini": (2, 3), "orion-pro": (1, 6)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True, "orion-pro": True},
     ),
     (
         "visual",
         "frontend-design",
         "Distinctive production frontend UI design craft.",
-        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (0, 5)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (0, 5), "orion-pro": (2, 6)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True, "orion-pro": True},
     ),
     (
         "prose",
         "unslop",
         "Remove AI writing patterns while preserving facts.",
-        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (5, 0)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": False},
+        {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (5, 0), "orion-pro": (3, 6)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": False, "orion-pro": True},
     ),
     (
         "tooling",
         "agent-browser",
         "Browser automation CLI workflow via CDP.",
-        {"atlas-v1": (0, 6), "atlas-v2": (1, 6), "atlas-mini": (0, 5)},
-        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+        {"atlas-v1": (0, 6), "atlas-v2": (1, 6), "atlas-mini": (0, 5), "orion-pro": (1, 6)},
+        {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True, "orion-pro": True},
     ),
     (
         "meta",
         "ticket-code",
         "Route support tickets to internal queue codes (v1).",
-        {"atlas-v1": (1, 3), "atlas-v2": (2, 3), "atlas-mini": (2, 1)},
-        {"atlas-v1": True, "atlas-v2": False, "atlas-mini": False},
+        {"atlas-v1": (1, 3), "atlas-v2": (2, 3), "atlas-mini": (2, 1), "orion-pro": (2, 4)},
+        {"atlas-v1": True, "atlas-v2": False, "atlas-mini": False, "orion-pro": True},
     ),
 )
 
@@ -405,7 +409,7 @@ class _ScriptedWorkbenchDemo(Demo):
 
     async def run(self, base: Path, task: Task, model: str) -> Completion:
         enabled = (base / MANIFEST).is_file()
-        in_tok, out_tok = _TOKENS[model]
+        in_tok, out_tok = _WORKBENCH_TOKENS[model]
         skill_extra = _SKILL_TOKEN_OVERHEAD.get(self.slug, 120) if enabled else 0
         input_tokens = in_tok[0] + skill_extra
         output_tokens = out_tok[enabled]
@@ -516,8 +520,8 @@ def populate_workbench_demo(store: Store) -> list[dict[str, object]]:
         v2_skill = resolve_skill(str(v2_dir), [])
         v2_agent = _ScriptedWorkbenchDemo(
             "ticket-code",
-            {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (2, 5)},
-            {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True},
+            {"atlas-v1": (1, 6), "atlas-v2": (2, 6), "atlas-mini": (2, 5), "orion-pro": (2, 6)},
+            {"atlas-v1": True, "atlas-v2": True, "atlas-mini": True, "orion-pro": True},
         )
         v2_plan = Experiment(
             purpose="audit",
