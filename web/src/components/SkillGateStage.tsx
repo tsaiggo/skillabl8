@@ -85,11 +85,6 @@ function cubicCurve(x1: number, y1: number, x2: number, y2: number, pillT = 0.54
   };
 }
 
-function shortTaskCode(taskId: string, skill: string): string {
-  const prefix = `${skill}-`;
-  return taskId.startsWith(prefix) ? taskId.slice(prefix.length) : taskId;
-}
-
 export function SkillGateStage({
   snapshot,
   lang,
@@ -896,23 +891,67 @@ export function SkillGateStage({
             <p className="truncate text-xs text-ink-muted">{selectedCell.reason}</p>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {selectedCell.tasks.map((tk) => {
-              const d = tk.delta ?? 0;
-              const dot = d > 0 ? "bg-good" : d < 0 ? "bg-bad" : "bg-border-strong";
-              return (
-                <button
-                  key={tk.task_id}
-                  type="button"
-                  onClick={() => onInspectCase(selectedCell.run_id, activeModel, tk.task_id)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-canvas px-2 py-1 font-mono text-[10.5px] text-ink-muted transition-colors hover:border-ink hover:text-ink"
-                  title={`${tk.task_id}: ${tk.baseline_passes}→${tk.enabled_passes}/${tk.complete_pairs} (${fmtPp(tk.delta)})`}
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {/* Human-Readable Per-Task Outcome Summary + Clickable Micro-Segments */}
+            {selectedCell.tasks.length > 0 && (
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                  {selectedCell.task_wins > 0 && (
+                    <span className="font-semibold text-good">
+                      {selectedCell.task_wins} {lang === "zh" ? "提升" : "improved"}
+                    </span>
+                  )}
+                  {selectedCell.task_losses > 0 && (
+                    <span className="font-semibold text-bad">
+                      {selectedCell.task_wins > 0 ? "· " : ""}
+                      {selectedCell.task_losses} {lang === "zh" ? "退化" : "regressed"}
+                    </span>
+                  )}
+                  {selectedCell.ties > 0 && (
+                    <span className="text-ink-subtle">
+                      {selectedCell.task_wins > 0 || selectedCell.task_losses > 0 ? "· " : ""}
+                      {selectedCell.ties} {lang === "zh" ? "持平" : "tied"}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className="flex items-center gap-1"
+                  aria-label={lang === "zh" ? "逐题结果色块" : "Per-task outcomes"}
                 >
-                  <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-                  <span>{shortTaskCode(tk.task_id, activeSkill)}</span>
-                </button>
-              );
-            })}
+                  {selectedCell.tasks.map((tk, idx) => {
+                    const d = tk.delta ?? 0;
+                    const segCls =
+                      d > 0
+                        ? "bg-good hover:opacity-80"
+                        : d < 0
+                          ? "bg-bad hover:opacity-80"
+                          : "bg-border-strong/75 hover:bg-ink-subtle";
+                    const outcomeLabel =
+                      d > 0
+                        ? lang === "zh"
+                          ? "提升"
+                          : "Improved"
+                        : d < 0
+                          ? lang === "zh"
+                            ? "退化"
+                            : "Regressed"
+                          : lang === "zh"
+                            ? "持平"
+                            : "Tied";
+                    return (
+                      <button
+                        key={tk.task_id}
+                        type="button"
+                        onClick={() => onInspectCase(selectedCell.run_id, activeModel, tk.task_id)}
+                        className={`h-2.5 w-4 rounded-[3px] transition-transform hover:scale-y-125 ${segCls}`}
+                        title={`#${idx + 1} ${tk.task_id} · ${outcomeLabel} (${tk.baseline_passes}→${tk.enabled_passes}/${tk.complete_pairs})`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <button
               type="button"
@@ -921,10 +960,14 @@ export function SkillGateStage({
                   ? onInspectCase(selectedCell.run_id, activeModel, selectedCell.tasks[0].task_id)
                   : onInspectSuite(selectedCell.run_id)
               }
-              className="ml-1 inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 font-mono text-[10.5px] font-medium text-surface hover:opacity-88"
+              className="inline-flex items-center gap-1 rounded-lg bg-ink px-3 py-1.5 font-mono text-[11px] font-medium text-surface hover:opacity-88"
             >
-              <span>{lang === "zh" ? "案例对比" : "Diff"}</span>
-              <ArrowUpRight className="h-3 w-3" />
+              <span>
+                {lang === "zh"
+                  ? `查看 ${selectedCell.tasks.length} 题对比`
+                  : `Inspect ${selectedCell.tasks.length} cases`}
+              </span>
+              <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
 
             {canOperate && selectedCell.has_manual_tasks && (
