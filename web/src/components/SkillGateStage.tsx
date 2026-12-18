@@ -1,29 +1,31 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
   CheckCircle2,
   Clock,
+  Eye,
   Pause,
   Play,
+  Plus,
   RotateCw,
+  Scale,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import type { DecisionAction, Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
-import { TRACK_META, fmtPp } from "../i18n";
-import { TrackIcon } from "./Badges";
+import { EVIDENCE_LABEL, TRACK_META, fmtDeltaNum, fmtPct, fmtPp, t } from "../i18n";
+import { ActionBadge, TrackIcon, actionTone } from "./Badges";
 
-interface WireGeom {
-  leftPath: string;
-  rightPaths: Record<string, { d: string; midX: number; midY: number }>;
+interface TreeGeom {
+  leg1: string;
+  leg2: string;
+  branches: Record<string, { d: string; labelX: number; labelY: number; midX: number; midY: number }>;
 }
 
-interface PacketPos {
+interface Pkt {
   x: number;
   y: number;
   opacity: number;
-  radius: number;
+  r: number;
   color: string;
 }
 
@@ -47,709 +49,900 @@ function wireColor(kind: "keep" | "retire" | "remove" | "review"): string {
   }
 }
 
-function shortTag(cell: MatrixCell, lang: Language): string {
-  const kind = verdictKind(cell.action);
-  if (kind === "keep") return `${fmtPp(cell.target_delta)} · ${lang === "zh" ? "放行" : "PASS"}`;
-  if (kind === "retire") return lang === "zh" ? "已内化 · 退役" : "INTERNALIZED";
-  if (kind === "remove") return `${fmtPp(cell.target_delta)} · ${lang === "zh" ? "拦截" : "BLOCKED"}`;
-  return lang === "zh" ? "待复核" : "REVIEW";
+function branchPillLabel(kind: "keep" | "retire" | "remove" | "review", lang: Language): string {
+  if (lang === "zh") {
+    return kind === "keep"
+      ? "YES · 放行"
+      : kind === "retire"
+        ? "已内化"
+        : kind === "remove"
+          ? "NO · 拦截"
+          : "待复核";
+  }
+  return kind === "keep"
+    ? "YES · PASS"
+    : kind === "retire"
+      ? "RETIRE"
+      : kind === "remove"
+        ? "NO · BLOCK"
+        : "REVIEW";
 }
 
-function buildNarrative(
-  skill: string,
-  models: string[],
-  row: Record<string, MatrixCell> | undefined,
-  lang: Language,
-): string {
-  if (!row) return "";
-  const kept: string[] = [];
-  const retired: string[] = [];
-  const removed: string[] = [];
-  const reviewed: string[] = [];
-  for (const m of models) {
-    const c = row[m];
-    if (!c) continue;
-    const k = verdictKind(c.action);
-    if (k === "keep") kept.push(`${m} (${fmtPp(c.target_delta)})`);
-    else if (k === "retire") retired.push(m);
-    else if (k === "remove") removed.push(`${m} (${fmtPp(c.target_delta)})`);
-    else reviewed.push(m);
-  }
+function cardRoleLabel(kind: "keep" | "retire" | "remove" | "review", lang: Language): string {
   if (lang === "zh") {
-    const parts: string[] = [];
-    if (kept.length) parts.push(`通过消融检验，放行至 ${kept.join("、")}`);
-    if (retired.length) parts.push(`${retired.join("、")} 基线已内化该能力，无需加载`);
-    if (removed.length) parts.push(`在 ${removed.join("、")} 上触发退化，已被闸门拦截`);
-    if (reviewed.length) parts.push(`${reviewed.join("、")} 差异不显著，暂留待复核`);
-    return `「${skill}」${parts.join("；")}。`;
+    return kind === "keep"
+      ? "ROUTED · 放行加载"
+      : kind === "retire"
+        ? "INTERNALIZED · 建议退役"
+        : kind === "remove"
+          ? "BLOCKED · 触发退化"
+          : "APPROVAL · 等待盲评";
   }
-  const parts: string[] = [];
-  if (kept.length) parts.push(`clears the gate to ${kept.join(", ")}`);
-  if (retired.length) parts.push(`already internalized by ${retired.join(", ")} (safe to retire)`);
-  if (removed.length) parts.push(`blocked on ${removed.join(", ")} due to regression`);
-  if (reviewed.length) parts.push(`held for review on ${reviewed.join(", ")}`);
-  return `"${skill}" ${parts.join("; ")}.`;
+  return kind === "keep"
+    ? "ROUTED · PASS"
+    : kind === "retire"
+      ? "INTERNALIZED · RETIRE"
+      : kind === "remove"
+        ? "BLOCKED · REGRESSION"
+        : "APPROVAL · REVIEW";
 }
 
 export function SkillGateStage({
   snapshot,
   lang,
-  onSelectCell,
+  activeSkill,
+  activeModel,
+  canOperate,
+  onSelectSkill,
+  onSelectModel,
+  onOpenReview,
+  onOpenJudge,
 }: {
   snapshot: WorkbenchSnapshot;
   lang: Language;
-  onSelectCell: (skill: string, model: string, cell: MatrixCell) => void;
+  activeSkill: string;
+  activeModel: string;
+  canOperate: boolean;
+  onSelectSkill: (skill: string) => void;
+  onSelectModel: (model: string) => void;
+  onOpenReview: (runId: string) => void;
+  onOpenJudge: (runId: string) => void;
 }) {
   const skills = snapshot.skills;
   const models = snapshot.models;
-
-  // Prefer starting on a skill that showcases interesting mixed routing (e.g. retire or remove!)
-  const defaultSkill = useMemo(() => {
-    const interesting = skills.find((sk) => {
-      const row = snapshot.matrix[sk];
-      if (!row) return false;
-      const kinds = new Set(Object.values(row).map((c) => verdictKind(c.action)));
-      return kinds.has("retire") || kinds.has("remove");
-    });
-    return interesting ?? skills[0] ?? "";
-  }, [skills, snapshot.matrix]);
-
-  const [activeSkill, setActiveSkill] = useState(defaultSkill);
-  const [autoPlay, setAutoPlay] = useState(true);
-  const [hovered, setHovered] = useState(false);
-  const [pulseSeq, setPulseSeq] = useState(1);
-
-  // Animation states triggered per pulse
-  const [hubTick, setHubTick] = useState(false);
-  const [phaseReached, setPhaseReached] = useState(false);
-  const [leftPkt, setLeftPkt] = useState<PacketPos | null>(null);
-  const [rightPkts, setRightPkts] = useState<Record<string, PacketPos | null>>({});
-
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const skillNodeRef = useRef<HTMLDivElement | null>(null);
-  const hubNodeRef = useRef<HTMLDivElement | null>(null);
-  const modelRefs = useRef<Record<string, HTMLLIElement | null>>({});
-  const leftPathRef = useRef<SVGPathElement | null>(null);
-  const rightPathRefs = useRef<Record<string, SVGPathElement | null>>({});
-
-  const [geom, setGeom] = useState<WireGeom>({ leftPath: "", rightPaths: {} });
-
-  // Sync activeSkill if snapshot changes
-  useEffect(() => {
-    if (skills.length && !skills.includes(activeSkill)) {
-      setActiveSkill(defaultSkill);
-    }
-  }, [skills, activeSkill, defaultSkill]);
-
   const activeRow = snapshot.matrix[activeSkill] ?? {};
   const activeTrack: TrackId = snapshot.skill_tracks[activeSkill] ?? "workflow";
   const trackMeta = TRACK_META[activeTrack] ?? TRACK_META.workflow;
+  const selectedCell: MatrixCell | undefined = activeRow[activeModel] ?? Object.values(activeRow)[0];
 
-  const stats = useMemo(() => {
-    let passed = 0;
-    let retired = 0;
-    let blocked = 0;
-    let held = 0;
-    for (const m of models) {
-      const c = activeRow[m];
-      if (!c) continue;
-      const k = verdictKind(c.action);
-      if (k === "keep") passed += 1;
-      else if (k === "retire") retired += 1;
-      else if (k === "remove") blocked += 1;
-      else held += 1;
-    }
-    return { passed, retired, blocked, held };
-  }, [models, activeRow]);
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [pulseSeq, setPulseSeq] = useState(1);
+  const [gateTick, setGateTick] = useState(false);
+  const [phaseReached, setPhaseReached] = useState(true);
+  const [topPkt, setTopPkt] = useState<Pkt | null>(null);
+  const [branchPkts, setBranchPkts] = useState<Record<string, Pkt | null>>({});
 
-  // Measure live DOM centers and compute crisp cubic Bezier wires
-  const measureWires = useCallback(() => {
-    const stage = stageRef.current;
-    const skEl = skillNodeRef.current;
-    const hubEl = hubNodeRef.current;
-    if (!stage || !skEl || !hubEl) return;
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const skillRef = useRef<HTMLDivElement | null>(null);
+  const runnerRef = useRef<HTMLDivElement | null>(null);
+  const gateRef = useRef<HTMLDivElement | null>(null);
+  const modelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
-    const sRect = stage.getBoundingClientRect();
-    const skRect = skEl.getBoundingClientRect();
-    const hubRect = hubEl.getBoundingClientRect();
+  const leg1Ref = useRef<SVGPathElement | null>(null);
+  const leg2Ref = useRef<SVGPathElement | null>(null);
+  const branchRefs = useRef<Record<string, SVGPathElement | null>>({});
 
-    const x1 = skRect.right - sRect.left;
-    const y1 = skRect.top + skRect.height / 2 - sRect.top;
-    const x2 = hubRect.left - sRect.left;
-    const y2 = hubRect.top + hubRect.height / 2 - sRect.top;
-    const lmx = (x1 + x2) / 2;
-    const leftPath = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${lmx.toFixed(1)} ${y1.toFixed(1)}, ${lmx.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+  const [geom, setGeom] = useState<TreeGeom>({ leg1: "", leg2: "", branches: {} });
 
-    const hx = hubRect.right - sRect.left;
-    const hy = hubRect.top + hubRect.height / 2 - sRect.top;
-    const rightPaths: WireGeom["rightPaths"] = {};
+  // Measure crisp Crewline orthogonal-rounded vertical decision tree paths
+  const measure = useCallback(() => {
+    const root = canvasRef.current;
+    const sk = skillRef.current;
+    const rn = runnerRef.current;
+    const gt = gateRef.current;
+    if (!root || !sk || !rn || !gt) return;
+
+    const rr = root.getBoundingClientRect();
+    const skR = sk.getBoundingClientRect();
+    const rnR = rn.getBoundingClientRect();
+    const gtR = gt.getBoundingClientRect();
+
+    const cx = skR.left + skR.width / 2 - rr.left;
+    const leg1 = `M ${cx.toFixed(1)} ${(skR.bottom - rr.top).toFixed(1)} L ${cx.toFixed(1)} ${(rnR.top - rr.top).toFixed(1)}`;
+    const leg2 = `M ${cx.toFixed(1)} ${(rnR.bottom - rr.top).toFixed(1)} L ${cx.toFixed(1)} ${(gtR.top - rr.top).toFixed(1)}`;
+
+    const gx = gtR.left + gtR.width / 2 - rr.left;
+    const gy = gtR.bottom - rr.top;
+    const branches: TreeGeom["branches"] = {};
 
     for (const model of models) {
       const mEl = modelRefs.current[model];
       if (!mEl) continue;
-      const mRect = mEl.getBoundingClientRect();
-      const mx = mRect.left - sRect.left;
-      const my = mRect.top + mRect.height / 2 - sRect.top;
-      const cx1 = hx + (mx - hx) * 0.48;
-      const cx2 = hx + (mx - hx) * 0.52;
-      const d = `M ${hx.toFixed(1)} ${hy.toFixed(1)} C ${cx1.toFixed(1)} ${hy.toFixed(1)}, ${cx2.toFixed(1)} ${my.toFixed(1)}, ${mx.toFixed(1)} ${my.toFixed(1)}`;
-      rightPaths[model] = { d, midX: hx + (mx - hx) * 0.5, midY: (hy + my) * 0.5 };
+      const mR = mEl.getBoundingClientRect();
+      const tx = mR.left + mR.width / 2 - rr.left;
+      const ty = mR.top - rr.top;
+      const midY = gy + Math.min(26, (ty - gy) * 0.36);
+      const dx = tx - gx;
+      const r = Math.min(12, Math.abs(dx) / 2, Math.max(4, (ty - gy) * 0.22));
+
+      let d: string;
+      if (Math.abs(dx) < 3) {
+        d = `M ${gx.toFixed(1)} ${gy.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+      } else {
+        const sgn = dx > 0 ? 1 : -1;
+        d = [
+          `M ${gx.toFixed(1)} ${gy.toFixed(1)}`,
+          `L ${gx.toFixed(1)} ${(midY - r).toFixed(1)}`,
+          `Q ${gx.toFixed(1)} ${midY.toFixed(1)} ${(gx + sgn * r).toFixed(1)} ${midY.toFixed(1)}`,
+          `L ${(tx - sgn * r).toFixed(1)} ${midY.toFixed(1)}`,
+          `Q ${tx.toFixed(1)} ${midY.toFixed(1)} ${tx.toFixed(1)} ${(midY + r).toFixed(1)}`,
+          `L ${tx.toFixed(1)} ${ty.toFixed(1)}`,
+        ].join(" ");
+      }
+      const pillY = midY + (ty - midY) * 0.52;
+      branches[model] = {
+        d,
+        labelX: tx,
+        labelY: pillY,
+        midX: tx,
+        midY: pillY,
+      };
     }
 
-    setGeom({ leftPath, rightPaths });
+    setGeom({ leg1, leg2, branches });
   }, [models]);
 
   useLayoutEffect(() => {
-    measureWires();
-    const stage = stageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measureWires());
-    ro.observe(stage);
-    window.addEventListener("resize", measureWires);
+    measure();
+    const el = canvasRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(el);
+    window.addEventListener("resize", measure);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", measureWires);
+      window.removeEventListener("resize", measure);
     };
-  }, [measureWires, activeSkill, models]);
+  }, [measure, activeSkill, models]);
 
-  // Animate real traveling packets along the SVG paths
+  // Trigger clean 60fps packet animation down the decision tree whenever skill or replay changes
   useEffect(() => {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
       setPhaseReached(true);
-      setLeftPkt(null);
-      setRightPkts({});
+      setTopPkt(null);
+      setBranchPkts({});
       return;
     }
 
     setPhaseReached(false);
-    setHubTick(false);
+    setGateTick(false);
 
     let raf = 0;
     let ticked = false;
-    let arrived = false;
-    const start = performance.now();
-    const LEG1_MS = 560;
-    const LEG2_MS = 980;
-    const TOTAL_MS = LEG1_MS + LEG2_MS;
+    let reached = false;
+    const t0 = performance.now();
+    const T1 = 360;
+    const T2 = 340;
+    const T3 = 920;
+    const TOTAL = T1 + T2 + T3;
 
-    const step = (now: number) => {
-      const elapsed = now - start;
-      if (elapsed <= LEG1_MS) {
-        const p = elapsed / LEG1_MS;
-        const ease = 1 - (1 - p) * (1 - p);
-        const lPath = leftPathRef.current;
-        if (lPath) {
-          const len = lPath.getTotalLength();
-          const pt = lPath.getPointAtLength(len * ease);
-          setLeftPkt({ x: pt.x, y: pt.y, opacity: 1, radius: 4.5, color: "var(--sb-ink)" });
+    const frame = (now: number) => {
+      const dt = now - t0;
+      if (dt <= T1) {
+        const p = leg1Ref.current;
+        if (p) {
+          const pt = p.getPointAtLength(p.getTotalLength() * (dt / T1));
+          setTopPkt({ x: pt.x, y: pt.y, opacity: 1, r: 4, color: "var(--sb-ink)" });
         }
-        setRightPkts({});
+        setBranchPkts({});
+      } else if (dt <= T1 + T2) {
+        const p = leg2Ref.current;
+        if (p) {
+          const pt = p.getPointAtLength(p.getTotalLength() * ((dt - T1) / T2));
+          setTopPkt({ x: pt.x, y: pt.y, opacity: 1, r: 4, color: "var(--sb-ink)" });
+        }
       } else {
-        setLeftPkt(null);
+        setTopPkt(null);
         if (!ticked) {
           ticked = true;
-          setHubTick(true);
-          window.setTimeout(() => setHubTick(false), 450);
+          setGateTick(true);
+          window.setTimeout(() => setGateTick(false), 400);
         }
-        const p2 = Math.min(1, (elapsed - LEG1_MS) / LEG2_MS);
-        const ease2 = 1 - Math.pow(1 - p2, 2.2);
-        const next: Record<string, PacketPos | null> = {};
+        const f = Math.min(1, (dt - T1 - T2) / T3);
+        const ease = 1 - Math.pow(1 - f, 2.2);
+        const next: Record<string, Pkt | null> = {};
 
         for (const model of models) {
           const cell = activeRow[model];
-          const pathEl = rightPathRefs.current[model];
-          if (!cell || !pathEl) {
+          const pEl = branchRefs.current[model];
+          if (!cell || !pEl) {
             next[model] = null;
             continue;
           }
           const kind = verdictKind(cell.action);
-          const len = pathEl.getTotalLength();
-
+          const len = pEl.getTotalLength();
           if (kind === "keep") {
-            const pt = pathEl.getPointAtLength(len * ease2);
+            const pt = pEl.getPointAtLength(len * ease);
             next[model] = {
               x: pt.x,
               y: pt.y,
-              opacity: p2 > 0.92 ? (1 - p2) * 12 : 1,
-              radius: 4.5,
+              opacity: f > 0.9 ? (1 - f) * 10 : 1,
+              r: 4.2,
               color: wireColor("keep"),
             };
           } else if (kind === "retire") {
-            // Smoothly slows and dissolves mid-route (already internalized!)
-            const tPos = Math.min(0.52, ease2 * 0.56);
-            const pt = pathEl.getPointAtLength(len * tPos);
-            const fade = p2 < 0.55 ? 1 : Math.max(0, 1 - (p2 - 0.55) / 0.45);
+            const pt = pEl.getPointAtLength(len * Math.min(0.7, ease * 0.75));
+            const fade = f < 0.6 ? 1 : Math.max(0, 1 - (f - 0.6) / 0.4);
             next[model] = {
               x: pt.x,
               y: pt.y,
               opacity: fade,
-              radius: 4 + (1 - fade) * 4,
+              r: 4 + (1 - fade) * 3.5,
               color: wireColor("retire"),
             };
           } else if (kind === "remove") {
-            // Hits the rejection shield at 55% and bounces slightly back!
-            let frac = 0;
-            if (p2 < 0.55) {
-              frac = (p2 / 0.55) * 0.55;
-            } else {
-              const b = (p2 - 0.55) / 0.45;
-              frac = 0.55 - Math.sin(b * Math.PI * 0.7) * 0.14;
-            }
-            const pt = pathEl.getPointAtLength(len * Math.max(0, frac));
-            const fade = p2 < 0.75 ? 1 : Math.max(0, 1 - (p2 - 0.75) / 0.25);
+            const frac =
+              f < 0.6
+                ? (f / 0.6) * 0.78
+                : 0.78 - Math.sin(((f - 0.6) / 0.4) * Math.PI * 0.75) * 0.16;
+            const pt = pEl.getPointAtLength(len * Math.max(0, frac));
             next[model] = {
               x: pt.x,
               y: pt.y,
-              opacity: fade,
-              radius: 4.5,
+              opacity: f < 0.78 ? 1 : Math.max(0, (1 - f) / 0.22),
+              r: 4.2,
               color: wireColor("remove"),
             };
           } else {
-            // Amber review: hovers softly near 36%
-            const frac = Math.min(0.36, ease2 * 0.45);
-            const pt = pathEl.getPointAtLength(len * frac);
+            const pt = pEl.getPointAtLength(len * Math.min(0.55, ease * 0.6));
             next[model] = {
               x: pt.x,
               y: pt.y,
-              opacity: p2 < 0.85 ? 0.95 : Math.max(0, (1 - p2) * 6),
-              radius: 4,
+              opacity: f < 0.85 ? 0.9 : Math.max(0, (1 - f) * 6),
+              r: 3.8,
               color: wireColor("review"),
             };
           }
         }
-        setRightPkts(next);
-
-        if (p2 >= 0.62 && !arrived) {
-          arrived = true;
+        setBranchPkts(next);
+        if (f >= 0.65 && !reached) {
+          reached = true;
           setPhaseReached(true);
         }
       }
 
-      if (elapsed < TOTAL_MS) {
-        raf = requestAnimationFrame(step);
+      if (dt < TOTAL) {
+        raf = requestAnimationFrame(frame);
       } else {
-        setLeftPkt(null);
-        setRightPkts({});
+        setTopPkt(null);
+        setBranchPkts({});
         setPhaseReached(true);
       }
     };
 
-    raf = requestAnimationFrame(step);
+    raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
   }, [activeSkill, pulseSeq, models, activeRow]);
 
-  // Gentle auto-cycle across skills when autoPlay is on and user isn't hovering
   useEffect(() => {
     if (!autoPlay || hovered || skills.length <= 1) return;
     const id = window.setInterval(() => {
-      setActiveSkill((curr) => {
-        const idx = skills.indexOf(curr);
-        return skills[(idx + 1) % skills.length];
-      });
+      const idx = skills.indexOf(activeSkill);
+      onSelectSkill(skills[(idx + 1) % skills.length]);
       setPulseSeq((n) => n + 1);
-    }, 4600);
+    }, 4800);
     return () => window.clearInterval(id);
-  }, [autoPlay, hovered, skills]);
+  }, [autoPlay, hovered, skills, activeSkill, onSelectSkill]);
+
+  const summaryCounts = useMemo(() => {
+    let pass = 0;
+    let retire = 0;
+    let block = 0;
+    let review = 0;
+    for (const m of models) {
+      const c = activeRow[m];
+      if (!c) continue;
+      const k = verdictKind(c.action);
+      if (k === "keep") pass += 1;
+      else if (k === "retire") retire += 1;
+      else if (k === "remove") block += 1;
+      else review += 1;
+    }
+    return { pass, retire, block, review };
+  }, [models, activeRow]);
 
   if (!skills.length || !models.length) return null;
 
-  function pickSkill(sk: string) {
-    setActiveSkill(sk);
-    setPulseSeq((n) => n + 1);
-  }
+  const firstCell = Object.values(activeRow)[0];
+  const totalTasks = firstCell?.tasks.length ?? 0;
 
   return (
     <section
-      className="stage-card overflow-hidden rounded-2xl border border-border bg-surface"
+      className="grid grid-cols-1 border-b border-border lg:grid-cols-[minmax(0,1fr)_328px]"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      aria-label="Skill evaluation routing stage"
     >
-      {/* Top Skill Selector Bar (Magpie .rt-top style) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-elevated p-1">
-          {skills.map((sk) => {
-            const active = sk === activeSkill;
-            return (
-              <button
-                key={sk}
-                type="button"
-                onClick={() => pickSkill(sk)}
-                aria-selected={active}
-                className={`rounded-lg px-2.5 py-1.5 font-mono text-xs transition-all ${
-                  active
-                    ? "bg-surface font-semibold text-ink shadow-[0_0_0_1px_var(--sb-border),0_1px_2px_rgba(0,0,0,0.08)]"
-                    : "text-ink-muted hover:text-ink"
-                }`}
-              >
-                {sk}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPulseSeq((n) => n + 1)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
-            title={lang === "zh" ? "重放链路动画" : "Replay routing trace"}
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-            <span>{lang === "zh" ? "重放" : "Replay"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAutoPlay((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium ${
-              autoPlay
-                ? "border-good/35 bg-good-soft text-good"
-                : "border-border bg-canvas text-ink-muted hover:text-ink"
-            }`}
-          >
-            {autoPlay ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            <span>{autoPlay ? (lang === "zh" ? "自动轮播" : "Auto") : lang === "zh" ? "已暂停" : "Paused"}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Main 3-Tier Interactive Animated Routing Stage */}
-      <div
-        ref={stageRef}
-        className="stage-grid relative grid grid-cols-1 items-center gap-6 px-6 py-9 md:grid-cols-[212px_196px_minmax(0,1fr)] md:gap-x-16"
-      >
-        {/* Dynamic SVG Bezier Wires & Traveling Packets (Desktop) */}
-        <svg
-          className="pointer-events-none absolute inset-0 hidden h-full w-full overflow-visible md:block"
-          aria-hidden="true"
-        >
-          {/* Left Wire: Skill -> Gate */}
-          {geom.leftPath && (
-            <>
-              <path
-                ref={leftPathRef}
-                d={geom.leftPath}
-                fill="none"
-                stroke="var(--sb-border-strong)"
-                strokeWidth="1.75"
-              />
-              <path
-                d={geom.leftPath}
-                fill="none"
-                stroke="var(--sb-ink-muted)"
-                strokeWidth="1.75"
-                className="wire-live"
-                opacity={0.55}
-              />
-            </>
-          )}
-
-          {/* Right Wires: Gate -> Each Model */}
-          {models.map((model) => {
-            const wire = geom.rightPaths[model];
-            const cell = activeRow[model];
-            if (!wire || !cell) return null;
-            const kind = verdictKind(cell.action);
-            const color = wireColor(kind);
-            const cls =
-              kind === "keep"
-                ? "wire-live"
-                : kind === "retire"
-                  ? "wire-retire"
-                  : kind === "remove"
-                    ? "wire-blocked"
-                    : "wire-review";
-            return (
-              <g key={model}>
-                <path
-                  ref={(el) => {
-                    rightPathRefs.current[model] = el;
-                  }}
-                  d={wire.d}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={kind === "keep" ? 2 : 1.5}
-                  opacity={kind === "keep" ? 0.25 : 0.18}
-                />
-                <path
-                  d={wire.d}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={kind === "keep" ? 2 : 1.5}
-                  className={cls}
-                  opacity={kind === "keep" ? 0.92 : kind === "remove" ? 0.65 : 0.6}
-                />
-                {/* Rejection barrier X marker on blocked regression wires */}
-                {kind === "remove" && (
-                  <g transform={`translate(${wire.midX}, ${wire.midY})`}>
-                    <circle
-                      r="9"
-                      fill="var(--sb-surface)"
-                      stroke="var(--sb-bad)"
-                      strokeWidth="1.6"
-                    />
-                    <path
-                      d="M -3 -3 L 3 3 M 3 -3 L -3 3"
-                      stroke="var(--sb-bad)"
-                      strokeWidth="1.7"
-                      strokeLinecap="round"
-                    />
-                  </g>
-                )}
-                {/* Internalized sparkle absorb marker on retire wires */}
-                {kind === "retire" && (
-                  <g transform={`translate(${wire.midX}, ${wire.midY})`}>
-                    <circle
-                      r="8"
-                      fill="var(--sb-surface)"
-                      stroke="var(--sb-retire)"
-                      strokeWidth="1.5"
-                      strokeDasharray="2 2"
-                    />
-                    <circle r="2.5" fill="var(--sb-retire)" />
-                  </g>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Traveling Left Packet */}
-          {leftPkt && (
-            <circle
-              cx={leftPkt.x}
-              cy={leftPkt.y}
-              r={leftPkt.radius}
-              fill={leftPkt.color}
-              opacity={leftPkt.opacity}
-            />
-          )}
-
-          {/* Traveling Right Packets */}
-          {models.map((model) => {
-            const p = rightPkts[model];
-            if (!p || p.opacity <= 0.02) return null;
-            return (
-              <g key={`pkt-${model}`}>
-                <circle cx={p.x} cy={p.y} r={p.radius + 3.5} fill={p.color} opacity={p.opacity * 0.22} />
-                <circle cx={p.x} cy={p.y} r={p.radius} fill={p.color} opacity={p.opacity} />
-              </g>
-            );
-          })}
-        </svg>
-
-        {/* Tier 1: Candidate Skill Node */}
-        <div
-          ref={skillNodeRef}
-          className={`relative z-10 flex flex-col items-center rounded-2xl border border-border-strong bg-surface px-4 py-5 text-center shadow-sm ${
-            !phaseReached ? "anim-tick" : ""
-          }`}
-        >
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-elevated text-ink">
-            <TrackIcon track={activeTrack} className="h-5 w-5" />
-          </span>
-          <div className="mt-3 max-w-full break-words font-mono text-[12.5px] leading-snug font-semibold text-ink">
-            {activeSkill}
-          </div>
-          <div className="mt-1 text-[11px] text-ink-muted">
-            {lang === "zh" ? trackMeta.shortZh : trackMeta.shortEn}
-          </div>
-          <span className="mt-2.5 rounded-full border border-border bg-canvas px-2.5 py-0.5 font-mono text-[10px] text-ink-subtle">
-            SKILL.md
-          </span>
-        </div>
-
-        {/* Tier 2: SkillAbl8 Ablation Gate Hub */}
-        <div
-          ref={hubNodeRef}
-          className={`relative z-10 flex flex-col items-center rounded-2xl border-2 border-ink bg-surface px-4 py-5 text-center shadow-[0_0_0_5px_var(--sb-elevated)] ${
-            hubTick ? "anim-tick" : ""
-          }`}
-        >
-          <span className="flex h-10 w-10 items-end justify-center gap-[2.5px] rounded-xl bg-ink p-2">
-            <i className="block h-[42%] w-[4px] rounded-[1px] bg-good/75" />
-            <i className="block h-[72%] w-[4px] rounded-[1px] bg-good/90" />
-            <i className="block h-full w-[4px] rounded-[1px] bg-good" />
-          </span>
-          <div className="mt-3 text-[13.5px] font-bold tracking-tight text-ink">
-            SkillAbl8 Gate
-          </div>
-          <div className="mt-0.5 font-mono text-[10.5px] text-ink-subtle">
-            Baseline vs Enabled
-          </div>
-          <div className="mt-3 flex flex-wrap justify-center gap-1">
-            <span className="rounded-full bg-ink px-2.5 py-0.5 font-mono text-[10px] font-semibold text-surface">
-              {lang === "zh" ? "配对消融 · 读取校验" : "Paired · Read Check"}
-            </span>
-          </div>
-        </div>
-
-        {/* Tier 3: Target Model Nodes */}
-        <ol className="relative z-10 m-0 grid list-none gap-2.5 p-0">
-          {models.map((model) => {
-            const cell = activeRow[model];
-            if (!cell) return null;
-            const kind = verdictKind(cell.action);
-            const basePct = Math.max(0, Math.min(100, (cell.baseline_rate ?? 0) * 100));
-            const enPct = Math.max(0, Math.min(100, (cell.enabled_rate ?? 0) * 100));
-            const readPct =
-              cell.total_reads > 0
-                ? Math.round((100 * cell.verified_reads) / cell.total_reads)
-                : null;
-
-            const cardBorder =
-              kind === "keep"
-                ? "border-good/55 hover:border-good"
-                : kind === "retire"
-                  ? "border-dashed border-retire/55 hover:border-retire"
-                  : kind === "remove"
-                    ? "border-dashed border-bad/55 hover:border-bad"
-                    : "border-dashed border-warn/45 hover:border-warn";
-
-            const tagBg =
-              kind === "keep"
-                ? "bg-good text-black"
-                : kind === "retire"
-                  ? "bg-retire text-black"
-                  : kind === "remove"
-                    ? "bg-bad text-white"
-                    : "bg-warn text-black";
-
-            const barFill =
-              kind === "keep"
-                ? "bg-good"
-                : kind === "retire"
-                  ? "bg-retire"
-                  : kind === "remove"
-                    ? "bg-bad"
-                    : "bg-warn";
-
-            const Icon =
-              kind === "keep"
-                ? CheckCircle2
-                : kind === "retire"
-                  ? Sparkles
-                  : kind === "remove"
-                    ? ShieldAlert
-                    : Clock;
-
-            return (
-              <li
-                key={model}
-                ref={(el) => {
-                  modelRefs.current[model] = el;
-                }}
-                className={`relative transition-all ${
-                  phaseReached && kind === "remove" ? "anim-hit" : ""
-                }`}
-              >
+      {/* Left/Center: Crewline Dotted Porcelain Decision Canvas */}
+      <div className="porcelain-dots flex flex-col">
+        {/* Skill Switcher Toolbar inside Canvas — Single Crisp Row */}
+        <div className="flex items-center justify-between gap-2 border-b border-border/80 bg-surface/85 px-3.5 py-2 backdrop-blur-xs">
+          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {skills.map((sk) => {
+              const on = sk === activeSkill;
+              return (
                 <button
+                  key={sk}
                   type="button"
-                  onClick={() => onSelectCell(activeSkill, model, cell)}
-                  className={`group relative flex w-full flex-col gap-2 rounded-xl border bg-surface px-4 py-3 text-left transition-all ${cardBorder} ${
-                    kind === "remove" && phaseReached ? "opacity-80 hover:opacity-100" : ""
+                  onClick={() => {
+                    onSelectSkill(sk);
+                    setPulseSeq((n) => n + 1);
+                  }}
+                  className={`shrink-0 whitespace-nowrap rounded-md px-2 py-1 font-mono text-[11px] transition-colors ${
+                    on
+                      ? "bg-ink font-semibold text-surface"
+                      : "text-ink-muted hover:bg-surface-2 hover:text-ink"
                   }`}
                 >
-                  {/* Floating Magpie-style verdict pop tag */}
-                  <span
-                    className={`pointer-events-none absolute -top-2.5 right-3 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold tracking-tight shadow-xs transition-all duration-300 ${tagBg} ${
-                      phaseReached ? "translate-y-0 scale-100 opacity-100" : "translate-y-0.5 scale-95 opacity-80"
-                    }`}
-                  >
-                    {shortTag(cell, lang)}
-                  </span>
-
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${barFill} ${
-                          kind === "keep" && phaseReached ? "dot-pulse" : ""
-                        }`}
-                      />
-                      <span className="truncate font-mono text-[13px] font-semibold text-ink">
-                        {model}
-                      </span>
-                      <span className="hidden items-center gap-1 text-[11px] text-ink-subtle sm:inline-flex">
-                        <Icon className="h-3 w-3" />
-                        <span>
-                          {kind === "keep"
-                            ? lang === "zh"
-                              ? "可路由加载"
-                              : "routed & active"
-                            : kind === "retire"
-                              ? lang === "zh"
-                                ? "模型已内化"
-                                : "already internalized"
-                              : kind === "remove"
-                                ? lang === "zh"
-                                  ? "已拦截退化"
-                                  : "blocked regression"
-                                : lang === "zh"
-                                  ? "等待评分"
-                                  : "awaiting review"}
-                        </span>
-                      </span>
-                    </div>
-
-                    <div className="shrink-0 font-mono text-xs text-ink-muted">
-                      <span>{Math.round(basePct)}%</span>
-                      <span className="mx-1 text-ink-subtle">→</span>
-                      <strong className="text-ink">{Math.round(enPct)}%</strong>
-                      {readPct != null && (
-                        <span className="ml-2 hidden text-[10px] text-ink-subtle sm:inline">
-                          read {readPct}%
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Before -> After micro progress track */}
-                  <div className="relative h-1.5 overflow-hidden rounded-full bg-surface-2">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${barFill}`}
-                      style={{ width: `${enPct}%` }}
-                    />
-                    <span
-                      className="absolute top-0 bottom-0 w-[2px] bg-ink/85"
-                      style={{ left: `calc(${basePct}% - 1px)` }}
-                    />
-                  </div>
+                  {sk}
                 </button>
-              </li>
+              );
+            })}
+          </div>
+          <div className="flex shrink-0 items-center gap-1 border-l border-border pl-2">
+            <button
+              type="button"
+              onClick={() => setPulseSeq((n) => n + 1)}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-[10.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>{lang === "zh" ? "重放" : "REPLAY"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoPlay((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10.5px] font-medium ${
+                autoPlay
+                  ? "border-good/35 bg-good-soft text-good"
+                  : "border-border bg-surface text-ink-muted hover:text-ink"
+              }`}
+            >
+              {autoPlay ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              <span>{autoPlay ? (lang === "zh" ? "轮播中" : "AUTO") : lang === "zh" ? "轮播" : "AUTO"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Vertical-to-Branching Crewline Decision Tree */}
+        <div
+          ref={canvasRef}
+          className="relative flex flex-1 flex-col items-center justify-center px-5 py-8 sm:px-8"
+        >
+          {/* Dynamic SVG Connectors & Traveling Packets */}
+          <svg
+            className="pointer-events-none absolute inset-0 hidden h-full w-full overflow-visible sm:block"
+            aria-hidden="true"
+          >
+            {geom.leg1 && (
+              <>
+                <path
+                  ref={leg1Ref}
+                  d={geom.leg1}
+                  fill="none"
+                  stroke="var(--sb-border-strong)"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d={geom.leg1}
+                  fill="none"
+                  stroke="var(--sb-ink-subtle)"
+                  strokeWidth="1.5"
+                  className="wire-live"
+                  opacity={0.45}
+                />
+              </>
+            )}
+            {geom.leg2 && (
+              <>
+                <path
+                  ref={leg2Ref}
+                  d={geom.leg2}
+                  fill="none"
+                  stroke="var(--sb-border-strong)"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d={geom.leg2}
+                  fill="none"
+                  stroke="var(--sb-ink-subtle)"
+                  strokeWidth="1.5"
+                  className="wire-live"
+                  opacity={0.45}
+                />
+              </>
+            )}
+
+            {models.map((model) => {
+              const br = geom.branches[model];
+              const cell = activeRow[model];
+              if (!br || !cell) return null;
+              const kind = verdictKind(cell.action);
+              const col = wireColor(kind);
+              const cls =
+                kind === "keep"
+                  ? "wire-live"
+                  : kind === "retire"
+                    ? "wire-retire"
+                    : kind === "remove"
+                      ? "wire-blocked"
+                      : "wire-review";
+              return (
+                <g key={model}>
+                  <path
+                    ref={(el) => {
+                      branchRefs.current[model] = el;
+                    }}
+                    d={br.d}
+                    fill="none"
+                    stroke={col}
+                    strokeWidth={kind === "keep" ? 1.8 : 1.5}
+                    opacity={0.28}
+                  />
+                  <path
+                    d={br.d}
+                    fill="none"
+                    stroke={col}
+                    strokeWidth={kind === "keep" ? 1.8 : 1.5}
+                    className={cls}
+                    opacity={kind === "keep" ? 0.9 : 0.72}
+                  />
+                </g>
+              );
+            })}
+
+            {topPkt && (
+              <circle
+                cx={topPkt.x}
+                cy={topPkt.y}
+                r={topPkt.r}
+                fill={topPkt.color}
+                opacity={topPkt.opacity}
+              />
+            )}
+
+            {models.map((model) => {
+              const p = branchPkts[model];
+              if (!p || p.opacity <= 0.02) return null;
+              return (
+                <g key={`bp-${model}`}>
+                  <circle cx={p.x} cy={p.y} r={p.r + 3.5} fill={p.color} opacity={p.opacity * 0.22} />
+                  <circle cx={p.x} cy={p.y} r={p.r} fill={p.color} opacity={p.opacity} />
+                </g>
+              );
+            })}
+          </svg>
+
+          {/* Node 1: Candidate Skill Package */}
+          <div
+            ref={skillRef}
+            className="node-card relative z-10 w-full max-w-[300px] overflow-hidden rounded-xl border border-border bg-surface"
+          >
+            <div className="flex items-center justify-between border-b border-border bg-elevated/70 px-3.5 py-1.5 font-mono text-[10px] font-medium uppercase tracking-wider text-ink-subtle">
+              <span className="inline-flex items-center gap-1.5">
+                <TrackIcon track={activeTrack} className="h-3 w-3 text-ink-muted" />
+                <span>SKILL · {activeTrack}</span>
+              </span>
+              <span>SKILL.md</span>
+            </div>
+            <div className="px-3.5 py-3">
+              <div className="text-[13.5px] font-semibold tracking-tight text-ink">
+                {activeSkill}
+              </div>
+              <div className="mt-1 font-mono text-[10.5px] text-ink-subtle">
+                {lang === "zh" ? `${trackMeta.zh} · ${trackMeta.riskZh}` : `${trackMeta.en} · ${trackMeta.riskEn}`}
+              </div>
+            </div>
+          </div>
+
+          {/* Crewline "+" micro node connector badge */}
+          <div className="relative z-10 my-2.5 flex h-5 w-5 items-center justify-center rounded-full border border-border-strong bg-surface text-ink-subtle">
+            <Plus className="h-3 w-3" />
+          </div>
+
+          {/* Node 2: Isolated Ablation Runner */}
+          <div
+            ref={runnerRef}
+            className="node-card relative z-10 w-full max-w-[300px] overflow-hidden rounded-xl border-[1.5px] border-ink bg-surface"
+          >
+            <div className="flex items-center justify-between border-b border-border bg-elevated/60 px-3.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+              <span>ABLATION · ISOLATED RUNNER</span>
+              <span className="text-good">PAIRED</span>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+              <div>
+                <div className="text-[13px] font-semibold text-ink">
+                  {lang === "zh" ? "基线 vs 启用 隔离对照" : "Baseline vs Enabled Trials"}
+                </div>
+                <div className="mt-0.5 font-mono text-[10.5px] text-ink-subtle">
+                  {totalTasks} TASKS · {models.length} MODELS · READ VERIFY
+                </div>
+              </div>
+              <span className="flex h-7 w-7 shrink-0 items-end justify-center gap-[2px] rounded-lg bg-ink p-1.5">
+                <i className="block h-[42%] w-[3px] rounded-[1px] bg-good/75" />
+                <i className="block h-[72%] w-[3px] rounded-[1px] bg-good/90" />
+                <i className="block h-full w-[3px] rounded-[1px] bg-good" />
+              </span>
+            </div>
+          </div>
+
+          {/* Vertical spacer into Gate */}
+          <div className="h-7" />
+
+          {/* Floating Crewline Branch Pills positioned directly in canvasRef coordinates */}
+          {models.map((model) => {
+            const br = geom.branches[model];
+            const cell = activeRow[model];
+            if (!br || !cell) return null;
+            const kind = verdictKind(cell.action);
+            const tone = actionTone(cell.action);
+            return (
+              <span
+                key={`lbl-${model}`}
+                style={{ left: br.labelX, top: br.labelY }}
+                className={`pointer-events-none absolute z-20 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-bold tracking-wider uppercase shadow-2xs sm:inline-flex ${tone.pill}`}
+              >
+                {kind === "remove" && <span className="text-[10px] leading-none">×</span>}
+                <span>{branchPillLabel(kind, lang)}</span>
+              </span>
             );
           })}
-        </ol>
-      </div>
 
-      {/* Live Narrative Caption & Telemetry Footer (Magpie .rt-foot style) */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border bg-elevated/45 px-5 py-3.5">
-        <p className="m-0 flex items-center gap-2 text-xs leading-relaxed text-ink-muted">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-good" />
-          <span>{buildNarrative(activeSkill, models, activeRow, lang)}</span>
-        </p>
-
-        <div className="flex items-center gap-4 font-mono text-[11px]">
-          <span className="inline-flex items-center gap-1.5 text-good">
-            <strong className="text-sm">{stats.passed}</strong>
-            <span>{lang === "zh" ? "放行" : "routed"}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-retire">
-            <Archive className="h-3 w-3" />
-            <strong className="text-sm">{stats.retired}</strong>
-            <span>{lang === "zh" ? "内化退役" : "retired"}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-bad">
-            <strong className="text-sm">{stats.blocked}</strong>
-            <span>{lang === "zh" ? "拦截" : "blocked"}</span>
-          </span>
-          {stats.held > 0 && (
-            <span className="inline-flex items-center gap-1.5 text-warn">
-              <strong className="text-sm">{stats.held}</strong>
-              <span>{lang === "zh" ? "待评" : "review"}</span>
+          {/* Node 3: Signature Solid Black Crewline Decision Pill ("IF ...") */}
+          <div
+            ref={gateRef}
+            className={`relative z-10 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-xs font-medium text-surface shadow-md ${
+              gateTick ? "anim-tick" : ""
+            }`}
+          >
+            <span className="font-mono text-[10px] font-bold tracking-wider uppercase opacity-65">
+              IF
             </span>
-          )}
+            <span>
+              {lang === "zh"
+                ? "启用 Skill 显著优于基线且无对照退化？"
+                : "Skill beats baseline without regressions?"}
+            </span>
+          </div>
+
+          {/* Generous Vertical Branching Wire Zone */}
+          <div className="h-[72px] w-full" />
+
+          {/* Bottom Row: Target Model Outcome Cards (Crewline Two-Tone Cards!) */}
+          <div
+            className={`relative z-10 grid w-full gap-3.5 ${
+              models.length === 1
+                ? "max-w-[280px] grid-cols-1"
+                : models.length === 2
+                  ? "max-w-[560px] grid-cols-1 sm:grid-cols-2"
+                  : "grid-cols-1 sm:grid-cols-3"
+            }`}
+          >
+            {models.map((model) => {
+              const cell = activeRow[model];
+              if (!cell) return null;
+              const kind = verdictKind(cell.action);
+              const tone = actionTone(cell.action);
+              const isSelected = model === activeModel;
+              const basePct = Math.max(0, Math.min(100, (cell.baseline_rate ?? 0) * 100));
+              const enPct = Math.max(0, Math.min(100, (cell.enabled_rate ?? 0) * 100));
+
+              const Icon =
+                kind === "keep"
+                  ? CheckCircle2
+                  : kind === "retire"
+                    ? Sparkles
+                    : kind === "remove"
+                      ? ShieldAlert
+                      : Clock;
+
+              return (
+                <button
+                  key={model}
+                  ref={(el) => {
+                    modelRefs.current[model] = el;
+                  }}
+                  type="button"
+                  onClick={() => onSelectModel(model)}
+                  className={`node-card group flex flex-col overflow-hidden rounded-xl border bg-surface text-left transition-all ${
+                    isSelected
+                      ? "border-[1.5px] border-ink ring-2 ring-ink/10"
+                      : "border-border hover:border-border-strong"
+                  } ${phaseReached && kind === "remove" ? "anim-hit" : ""}`}
+                >
+                  {/* Signature Crewline pastel tinted header band */}
+                  <div
+                    className={`flex items-center justify-between border-b border-border/60 px-3 py-1.5 font-mono text-[9.5px] font-bold tracking-wider uppercase ${tone.headerBg}`}
+                  >
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <Icon className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{cardRoleLabel(kind, lang)}</span>
+                    </span>
+                  </div>
+
+                  {/* Crisp pure-white body */}
+                  <div className="space-y-2.5 p-3.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate font-mono text-xs font-semibold text-ink">
+                        {model}
+                      </span>
+                      <span
+                        className={`font-mono text-sm font-bold tracking-tight ${
+                          (cell.target_delta ?? 0) > 0
+                            ? "text-good"
+                            : (cell.target_delta ?? 0) < 0
+                              ? "text-bad"
+                              : "text-ink"
+                        }`}
+                      >
+                        {fmtPp(cell.target_delta)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="relative h-1.5 overflow-hidden rounded-full bg-surface-2">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${tone.bar}`}
+                          style={{ width: `${enPct}%` }}
+                        />
+                        <span
+                          className="absolute top-0 bottom-0 w-[2px] bg-ink"
+                          style={{ left: `calc(${basePct}% - 1px)` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between font-mono text-[10px] text-ink-subtle">
+                        <span>
+                          {Math.round(basePct)}% → {Math.round(enPct)}%
+                        </span>
+                        <span>
+                          {cell.total_reads > 0
+                            ? `${Math.round((100 * cell.verified_reads) / cell.total_reads)}% read`
+                            : cell.effect}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Compact Canvas Legend Footer */}
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-4 font-mono text-[10.5px] text-ink-subtle">
+            <span className="inline-flex items-center gap-1.5">
+              <i className="h-2 w-2 rounded-full bg-good" />
+              {summaryCounts.pass} {lang === "zh" ? "放行" : "routed"}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <i className="h-2 w-2 rounded-full bg-retire" />
+              {summaryCounts.retire} {lang === "zh" ? "已内化退役" : "retired"}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <i className="h-2 w-2 rounded-full bg-bad" />
+              {summaryCounts.block} {lang === "zh" ? "退化拦截" : "blocked"}
+            </span>
+            {summaryCounts.review > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <i className="h-2 w-2 rounded-full bg-warn" />
+                {summaryCounts.review} {lang === "zh" ? "待复核" : "review"}
+              </span>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Right Docked Crewline Inspector Panel ("SELECTED ROUTE") */}
+      <aside className="flex flex-col border-t border-border bg-surface lg:border-t-0 lg:border-l">
+        <div className="border-b border-border px-5 py-3.5">
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-subtle">
+            {lang === "zh" ? "SELECTED ROUTE · 选中链路详情" : "SELECTED ROUTE"}
+          </div>
+          {selectedCell && (
+            <div className="mt-2 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-ink">{activeModel}</div>
+                <div className="mt-0.5 font-mono text-[11px] text-ink-subtle">
+                  {activeSkill} · #{selectedCell.run_id.slice(0, 8)}
+                </div>
+              </div>
+              <ActionBadge action={selectedCell.action} lang={lang} compact />
+            </div>
+          )}
+        </div>
+
+        {selectedCell ? (
+          <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+            {/* Reason Block */}
+            <div className="space-y-1">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                {lang === "zh" ? "判定依据" : "DECISION REASON"}
+              </div>
+              <div className="rounded-lg border border-border bg-canvas px-3 py-2.5 leading-relaxed text-ink-muted">
+                {selectedCell.reason}
+              </div>
+            </div>
+
+            {/* Structured Route Metadata Fields (Crewline Inspector aesthetic) */}
+            <div className="space-y-2.5">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                  {lang === "zh" ? "基线 → 启用通过率" : "BASELINE → ENABLED"}
+                </div>
+                <div className="mt-1 flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs">
+                  <span className="text-ink-muted">
+                    {fmtPct(selectedCell.baseline_rate)} →{" "}
+                    <strong className="text-ink">{fmtPct(selectedCell.enabled_rate)}</strong>
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      (selectedCell.target_delta ?? 0) > 0
+                        ? "text-good"
+                        : (selectedCell.target_delta ?? 0) < 0
+                          ? "text-bad"
+                          : "text-ink-muted"
+                    }`}
+                  >
+                    {fmtPp(selectedCell.target_delta)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                    {lang === "zh" ? "证据来源" : "EVIDENCE"}
+                  </div>
+                  <div className="mt-1 truncate rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
+                    {EVIDENCE_LABEL[selectedCell.evidence_basis]?.[lang] ??
+                      selectedCell.evidence_basis}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                    {lang === "zh" ? "读取校验" : "READS"}
+                  </div>
+                  <div className="mt-1 rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
+                    {selectedCell.verified_reads}/{selectedCell.total_reads} verified
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                    TOKENS Δ
+                  </div>
+                  <div className="mt-1 rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
+                    {fmtDeltaNum(selectedCell.tokens_delta, "tok")}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
+                    LATENCY Δ
+                  </div>
+                  <div className="mt-1 rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
+                    {fmtDeltaNum(selectedCell.latency_delta_ms, "ms")}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Crewline Iconic Mini Vertical Histogram Card ("TASK OUTCOMES") */}
+            <div className="rounded-xl border border-border bg-canvas/70 p-3.5">
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
+                {lang === "zh" ? "TASK OUTCOMES · 逐题胜负" : "TASK OUTCOMES"}
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "净胜" : "Wins"}</div>
+                  <div className="font-mono text-lg font-bold text-ink">{selectedCell.task_wins}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "持平" : "Ties"}</div>
+                  <div className="font-mono text-lg font-bold text-ink">{selectedCell.ties}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "退化" : "Losses"}</div>
+                  <div
+                    className={`font-mono text-lg font-bold ${
+                      selectedCell.task_losses > 0 ? "text-bad" : "text-ink"
+                    }`}
+                  >
+                    {selectedCell.task_losses}
+                  </div>
+                </div>
+              </div>
+
+              {/* Miniature crisp vertical bar chart (one bar per task) */}
+              {selectedCell.tasks.length > 0 && (
+                <div className="mt-3 flex h-10 items-end gap-1.5 border-t border-border/70 pt-2.5">
+                  {selectedCell.tasks.map((tk) => {
+                    const delta = tk.delta ?? 0;
+                    const barColor =
+                      delta > 0 ? "bg-ink" : delta < 0 ? "bg-bad" : "bg-border-strong";
+                    const heightPct =
+                      delta > 0 ? 100 : delta < 0 ? 85 : tk.enabled_passes > 0 ? 55 : 22;
+                    return (
+                      <div
+                        key={tk.task_id}
+                        className="group relative flex h-full flex-1 flex-col justify-end"
+                        title={`${tk.task_id}: ${tk.baseline_passes}/${tk.complete_pairs} → ${tk.enabled_passes}/${tk.complete_pairs} (${fmtPp(tk.delta)})`}
+                      >
+                        <div
+                          className={`w-full rounded-t-[3px] transition-opacity group-hover:opacity-75 ${barColor}`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Compact per-task rows */}
+              {selectedCell.tasks.length > 0 && (
+                <div className="mt-2.5 max-h-36 space-y-1 overflow-y-auto border-t border-border/60 pt-2 font-mono text-[10.5px]">
+                  {selectedCell.tasks.map((tk) => (
+                    <div key={tk.task_id} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-ink-muted">{tk.task_id}</span>
+                      <span className="shrink-0">
+                        <span className="text-ink-subtle">
+                          {tk.baseline_passes}→{tk.enabled_passes}/{tk.complete_pairs}
+                        </span>
+                        <span
+                          className={`ml-2 font-semibold ${
+                            (tk.delta ?? 0) > 0
+                              ? "text-good"
+                              : (tk.delta ?? 0) < 0
+                                ? "text-bad"
+                                : "text-ink-subtle"
+                          }`}
+                        >
+                          {fmtPp(tk.delta)}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {canOperate && selectedCell.has_manual_tasks && (
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenReview(selectedCell.run_id)}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 font-mono text-[11px] font-medium text-ink hover:border-border-strong"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{t(lang, "drawerOpenReview")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenJudge(selectedCell.run_id)}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 font-mono text-[11px] font-semibold text-surface hover:opacity-90"
+                >
+                  <Scale className="h-3.5 w-3.5" />
+                  <span>Judge</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="p-5 text-xs text-ink-subtle">
+            {lang === "zh" ? "点击左侧任意模型节点查看详情。" : "Select a model route to inspect."}
+          </div>
+        )}
+      </aside>
     </section>
   );
 }

@@ -238,7 +238,7 @@ export function InspectorDrawer({
               <button
                 type="button"
                 onClick={() => onOpenJudge(item.runId)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-good px-3 py-2 text-xs font-semibold text-black hover:opacity-90"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-surface hover:opacity-90"
               >
                 <Scale className="h-3.5 w-3.5" />
                 {t(lang, "drawerRunJudge")}

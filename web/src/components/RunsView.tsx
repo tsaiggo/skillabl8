@@ -52,7 +52,7 @@ export function RunsView({
   }
 
   return (
-    <div className="panel-sheen overflow-x-auto rounded-xl border border-border bg-surface">
+    <div className="overflow-x-auto rounded-xl border border-border bg-surface">
       <table className="w-full border-collapse text-left text-xs">
         <thead className="border-b border-border bg-elevated/60 font-mono text-[10.5px] uppercase tracking-wider text-ink-subtle">
           <tr>
@@ -115,7 +115,7 @@ export function RunsView({
                       <button
                         type="button"
                         onClick={() => onOpenJudge(run.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-good px-2.5 py-1 text-[11px] font-semibold text-black hover:opacity-90"
+                        className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-semibold text-surface hover:opacity-90"
                       >
                         <Scale className="h-3 w-3" />
                         Judge

@@ -11,15 +11,15 @@
     <script>
       (function () {
         try {
-          var s = localStorage.getItem("skillabl8_theme");
-          var d = s ? s === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-          if (d) document.documentElement.classList.add("dark");
+          if (localStorage.getItem("skillabl8_theme") === "dark") {
+            document.documentElement.classList.add("dark");
+          }
         } catch (_) {}
       })();
     </script>
     <script id="skillabl8-boot" type="application/json">/*SKILLABL8_WORKBENCH_DATA*/</script>
   </head>
-  <body class="bg-canvas text-ink antialiased selection:bg-good/25 selection:text-ink">
+  <body class="bg-rail text-ink antialiased selection:bg-good/20 selection:text-ink">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
