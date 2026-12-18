@@ -955,18 +955,10 @@ export function SkillGateStage({
 
             <button
               type="button"
-              onClick={() =>
-                selectedCell.tasks[0]
-                  ? onInspectCase(selectedCell.run_id, activeModel, selectedCell.tasks[0].task_id)
-                  : onInspectSuite(selectedCell.run_id)
-              }
+              onClick={() => onInspectSuite(selectedCell.run_id)}
               className="inline-flex items-center gap-1 rounded-lg bg-ink px-3 py-1.5 font-mono text-[11px] font-medium text-surface hover:opacity-88"
             >
-              <span>
-                {lang === "zh"
-                  ? `查看 ${selectedCell.tasks.length} 题对比`
-                  : `Inspect ${selectedCell.tasks.length} cases`}
-              </span>
+              <span>{lang === "zh" ? "查看测试集" : "Eval Suite"}</span>
               <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
 
