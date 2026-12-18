@@ -5,6 +5,8 @@ import {
   Download,
   Eye,
   FlaskConical,
+  GitCompare,
+  History,
   KeyRound,
   Lock,
   Moon,
@@ -232,12 +234,6 @@ export function App({ boot }: { boot: BootPayload }) {
     void refreshSnapshot();
   }
 
-  const primaryTabs: Array<{ id: NavTab; label: string; shortLabel: string }> = [
-    { id: "matrix", label: lang === "zh" ? "评测展厅" : "Benchmarks", shortLabel: lang === "zh" ? "展厅" : "Home" },
-    { id: "compare", label: "Compare", shortLabel: "Compare" },
-    { id: "runs", label: "Runs", shortLabel: "Runs" },
-  ];
-
   const subPageTitles: Record<Exclude<NavTab, "matrix">, { title: string; desc: string }> = {
     compare: {
       title: lang === "zh" ? "Skill 版本对比（v1 → v2）" : "Skill Version Comparison",
@@ -299,36 +295,14 @@ export function App({ boot }: { boot: BootPayload }) {
             </span>
           </button>
 
-          {/* Center: 3 Calm Primary Links (Zero Wrap on Mobile!) */}
-          <nav className="flex shrink-0 items-center gap-0.5 sm:gap-2" aria-label="Primary">
-            {primaryTabs.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectTab(item.id)}
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[12px] transition-colors sm:px-3.5 sm:text-[13px] ${
-                    active
-                      ? "bg-surface font-medium text-ink shadow-2xs ring-1 ring-border"
-                      : "text-ink-muted hover:text-ink"
-                  }`}
-                >
-                  <span className="sm:hidden">{item.shortLabel}</span>
-                  <span className="hidden sm:inline">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Right: Quiet Studio Menu + Language + Theme */}
+          {/* Right: Quiet Studio Menu + Language + Theme (Zero Center Tabs!) */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <div ref={studioRef} className="relative">
               <button
                 type="button"
                 onClick={() => setStudioOpen((v) => !v)}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors sm:px-3 ${
-                  studioOpen || tab === "check" || tab === "review" || tab === "reference"
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  studioOpen || tab !== "matrix"
                     ? "border-border-strong bg-surface text-ink"
                     : "border-transparent text-ink-muted hover:border-border hover:bg-surface hover:text-ink"
                 }`}
@@ -338,7 +312,7 @@ export function App({ boot }: { boot: BootPayload }) {
               </button>
 
               {studioOpen && (
-                <div className="absolute right-0 mt-2 w-52 overflow-hidden rounded-xl border border-border bg-surface p-1.5 shadow-xl">
+                <div className="absolute right-0 mt-2 w-56 overflow-hidden rounded-xl border border-border bg-surface p-1.5 shadow-xl">
                   {boot.live && (
                     <>
                       <button
@@ -369,9 +343,38 @@ export function App({ boot }: { boot: BootPayload }) {
                           </span>
                         ) : null}
                       </button>
+                      <div className="my-1 border-t border-border" />
                     </>
                   )}
 
+                  <button
+                    type="button"
+                    onClick={() => selectTab("compare")}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <GitCompare className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>{lang === "zh" ? "版本对比 (v1→v2)" : "Compare v1 → v2"}</span>
+                    </span>
+                    {snapshot.compare_candidates.length > 0 && (
+                      <span className="font-mono text-[10px] text-ink-subtle">
+                        {snapshot.compare_candidates.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectTab("runs")}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <History className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>{lang === "zh" ? "运行记录 (Runs)" : "Experiment Runs"}</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-ink-subtle">
+                      {kpis.total_runs}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => selectTab("reference")}
