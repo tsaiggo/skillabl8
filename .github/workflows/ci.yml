@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
@@ -44,3 +43,20 @@ jobs:
           uvx --isolated --from "${wheel[0]}" skillabl8 demo --workbench --html workbench.html --json |
             jq -e '.agent == "demo" and .mode == "workbench" and .tracks == 6 and (.runs | length) == 7'
           test -s workbench.html
+
+  web-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Typecheck and build workbench frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          grep -q "SKILLABL8_WORKBENCH_DATA" ../src/skillabl8/workbench.html

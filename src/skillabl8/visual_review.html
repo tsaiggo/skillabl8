@@ -6,18 +6,19 @@
 <title>Blind Visual Review · SkillAbl8</title>
 <style>
   :root {
-    --bg: #f6f5f0;
-    --card: #ffffff;
-    --ink: #181a1f;
-    --muted: #5d6470;
-    --line: #dfddd5;
-    --accent: #0f5c78;
-    --good: #166534;
-    --good-bg: #ecfdf3;
-    --bad: #991b1b;
-    --bad-bg: #fef2f2;
-    --warn: #92400e;
-    --warn-bg: #fffbeb;
+    color-scheme: light dark;
+    --bg: light-dark(#f4f7f8, #10171c);
+    --card: light-dark(#ffffff, #182229);
+    --ink: light-dark(#15242b, #e7eef2);
+    --muted: light-dark(#3e5563, #b7c6d0);
+    --line: light-dark(#d5dee3, #314049);
+    --accent: light-dark(#0369a1, #7dd3fc);
+    --good: light-dark(#046048, #8af0c8);
+    --good-bg: light-dark(#e5f6ef, #14332c);
+    --bad: light-dark(#9d3828, #ffb3a4);
+    --bad-bg: light-dark(#fdeceb, #3a1c18);
+    --warn: light-dark(#8a5306, #ffd08a);
+    --warn-bg: light-dark(#fff4e0, #3a2c14);
     --radius: 10px;
   }
   * { box-sizing: border-box; }
@@ -25,14 +26,14 @@
     margin: 0;
     background: var(--bg);
     color: var(--ink);
-    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font: 14px/1.55 "Avenir Next", "Segoe UI", system-ui, sans-serif;
   }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   header {
     position: sticky;
     top: 0;
-    z-index: 10;
-    background: rgba(255, 255, 255, 0.94);
-    backdrop-filter: blur(8px);
+    z-index: 2;
+    background: var(--bg);
     border-bottom: 1px solid var(--line);
     padding: 14px 24px;
     display: flex;
@@ -41,8 +42,11 @@
     align-items: center;
     justify-content: space-between;
   }
-  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
-  .brand span { color: var(--accent); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+  .mark { display: flex; align-items: flex-end; height: 14px; gap: 2px; }
+  .mark i { display: block; width: 4px; height: 100%; background: var(--good); border-radius: 1px; }
+  .mark i:first-child { height: 38%; }
+  .mark i:nth-child(2) { height: 68%; }
   .meta { color: var(--muted); font-size: 13px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   .segmented {
@@ -63,7 +67,7 @@
   }
   .segmented button[aria-pressed="true"] {
     background: var(--ink);
-    color: #fff;
+    color: var(--bg);
     font-weight: 600;
   }
   .download {
@@ -72,8 +76,8 @@
     padding: 8px 14px;
     font: inherit;
     font-weight: 600;
-    background: var(--accent);
-    color: #fff;
+    background: var(--ink);
+    color: var(--bg);
     cursor: pointer;
   }
   .download:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -127,7 +131,7 @@
     padding: 14px;
     display: grid;
     gap: 12px;
-    background: #fcfcfa;
+    background: var(--bg);
   }
   .side-head {
     display: flex;
@@ -140,7 +144,7 @@
   .votes { display: inline-flex; gap: 6px; }
   .vote {
     border: 1px solid var(--line);
-    background: #fff;
+    background: var(--card);
     color: var(--ink);
     border-radius: 6px;
     padding: 5px 12px;
@@ -149,14 +153,14 @@
     cursor: pointer;
   }
   .vote[data-choice="pass"][aria-pressed="true"] {
-    background: var(--good);
+    background: var(--good-bg);
     border-color: var(--good);
-    color: #fff;
+    color: var(--good);
   }
   .vote[data-choice="fail"][aria-pressed="true"] {
-    background: var(--bad);
+    background: var(--bad-bg);
     border-color: var(--bad);
-    color: #fff;
+    color: var(--bad);
   }
   .badges { display: flex; flex-wrap: wrap; gap: 6px; }
   .badge {
@@ -164,17 +168,17 @@
     padding: 2px 8px;
     border-radius: 999px;
     border: 1px solid var(--line);
-    background: #fff;
+    background: var(--card);
     color: var(--muted);
   }
-  .badge.good { color: var(--good); background: var(--good-bg); border-color: #bbf7d0; }
-  .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: #fecaca; }
-  .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: #fde68a; }
+  .badge.good { color: var(--good); background: var(--good-bg); border-color: color-mix(in srgb, var(--good) 35%, var(--line)); }
+  .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
   .shots { display: grid; gap: 12px; }
   .shot-card {
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: #fff;
+    background: var(--card);
     padding: 10px;
     display: grid;
     gap: 8px;
@@ -189,7 +193,7 @@
     color: var(--muted);
   }
   .shot-frame {
-    background: #eae8e0;
+    background: var(--bg);
     border: 1px solid var(--line);
     border-radius: 6px;
     padding: 8px;
@@ -201,14 +205,14 @@
     max-width: 100%;
     height: auto;
     display: inline-block;
-    background: #fff;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+    background: var(--card);
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 12%, transparent);
     cursor: zoom-in;
   }
   .text-answer {
     margin: 0;
     padding: 12px;
-    background: #fff;
+    background: var(--card);
     border: 1px solid var(--line);
     border-radius: 6px;
     white-space: pre-wrap;
@@ -224,9 +228,10 @@
     border: 1px solid var(--line);
     border-radius: 10px;
     padding: 12px;
-    background: #fff;
+    background: var(--card);
+    color: var(--ink);
   }
-  dialog::backdrop { background: rgba(15, 23, 42, 0.65); }
+  dialog::backdrop { background: color-mix(in srgb, var(--ink) 45%, transparent); }
   dialog img { max-width: 92vw; height: auto; display: block; }
   .dialog-bar {
     display: flex;
@@ -237,18 +242,22 @@
   }
   .dialog-bar button {
     border: 1px solid var(--line);
-    background: #fff;
+    background: var(--card);
+    color: var(--ink);
     border-radius: 6px;
     padding: 4px 10px;
     cursor: pointer;
     font: inherit;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { scroll-behavior: auto !important; }
   }
 </style>
 </head>
 <body>
 <header>
   <div>
-    <div class="brand">Skill<span>Abl8</span> · Blind Visual Review</div>
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>SkillAbl8 · Blind visual review</div>
     <div class="meta" id="meta"></div>
   </div>
   <div class="toolbar">

@@ -1,0 +1,188 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-canvas: var(--sb-canvas);
+  --color-rail: var(--sb-rail);
+  --color-surface: var(--sb-surface);
+  --color-elevated: var(--sb-elevated);
+  --color-surface-2: var(--sb-surface-2);
+  --color-border: var(--sb-border);
+  --color-border-strong: var(--sb-border-strong);
+  --color-ink: var(--sb-ink);
+  --color-ink-muted: var(--sb-ink-muted);
+  --color-ink-subtle: var(--sb-ink-subtle);
+  --color-accent: var(--sb-accent);
+  --color-good: var(--sb-good);
+  --color-good-soft: var(--sb-good-soft);
+  --color-good-wash: var(--sb-good-wash);
+  --color-retire: var(--sb-retire);
+  --color-retire-soft: var(--sb-retire-soft);
+  --color-retire-wash: var(--sb-retire-wash);
+  --color-bad: var(--sb-bad);
+  --color-bad-soft: var(--sb-bad-soft);
+  --color-bad-wash: var(--sb-bad-wash);
+  --color-warn: var(--sb-warn);
+  --color-warn-soft: var(--sb-warn-soft);
+  --color-warn-wash: var(--sb-warn-wash);
+  --color-live: var(--sb-live);
+  --color-live-soft: var(--sb-live-soft);
+  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-serif: "Iowan Old Style", "New York", "Georgia", "Times New Roman", "Songti SC", "Noto Serif SC", serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+/* Direction 2: Warm Porcelain Studio (Crewline x Compare AI) */
+:root {
+  color-scheme: light;
+  --sb-rail: #f5f4f1;
+  --sb-canvas: #faf9f7;
+  --sb-surface: #ffffff;
+  --sb-elevated: #f7f6f3;
+  --sb-surface-2: #efede9;
+  --sb-border: #e6e3dd;
+  --sb-border-strong: #d3cfc7;
+  --sb-ink: #111110;
+  --sb-ink-muted: #5c5a55;
+  --sb-ink-subtle: #96938b;
+  --sb-accent: #0f8a5f;
+  --sb-good: #0f8a5f;
+  --sb-good-soft: #eaf7f1;
+  --sb-good-wash: #f4fbf8;
+  --sb-retire: #1d6fa5;
+  --sb-retire-soft: #ecf5fc;
+  --sb-retire-wash: #f5fafe;
+  --sb-bad: #c84332;
+  --sb-bad-soft: #fdeeed;
+  --sb-bad-wash: #fef6f5;
+  --sb-warn: #b45d18;
+  --sb-warn-soft: #fdf2e6;
+  --sb-warn-wash: #fef9f3;
+  --sb-live: #5c4de1;
+  --sb-live-soft: #efedfd;
+  --sb-dot: #e6e3dd;
+  --sb-sheet-shadow: 0 1px 2px rgba(17, 17, 16, 0.03), 0 8px 24px -12px rgba(17, 17, 16, 0.06);
+  --sb-node-shadow: 0 1px 2px rgba(17, 17, 16, 0.03), 0 4px 12px -4px rgba(17, 17, 16, 0.05);
+}
+
+/* Warm Obsidian Counterpart (Optional Toggle) */
+.dark {
+  color-scheme: dark;
+  --sb-rail: #10100f;
+  --sb-canvas: #141413;
+  --sb-surface: #1b1b19;
+  --sb-elevated: #22221f;
+  --sb-surface-2: #2b2a27;
+  --sb-border: #2c2b28;
+  --sb-border-strong: #3f3d38;
+  --sb-ink: #f5f4f0;
+  --sb-ink-muted: #a6a39a;
+  --sb-ink-subtle: #737068;
+  --sb-accent: #34d399;
+  --sb-good: #34d399;
+  --sb-good-soft: #122720;
+  --sb-good-wash: rgba(16, 185, 129, 0.06);
+  --sb-retire: #38bdf8;
+  --sb-retire-soft: #122331;
+  --sb-retire-wash: rgba(56, 189, 248, 0.06);
+  --sb-bad: #f87171;
+  --sb-bad-soft: #2c1716;
+  --sb-bad-wash: rgba(248, 113, 113, 0.06);
+  --sb-warn: #fbbf24;
+  --sb-warn-soft: #2a2013;
+  --sb-warn-wash: rgba(251, 191, 36, 0.06);
+  --sb-live: #a78bfa;
+  --sb-live-soft: #211d32;
+  --sb-dot: #2c2b28;
+  --sb-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 40px -16px rgba(0, 0, 0, 0.65);
+  --sb-node-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+}
+
+html, body {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+.font-display {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+.sheet-frame {
+  box-shadow: var(--sb-sheet-shadow);
+}
+
+.node-card {
+  box-shadow: var(--sb-node-shadow);
+}
+
+.porcelain-dots {
+  background-color: var(--sb-canvas);
+  background-image: radial-gradient(circle, var(--sb-dot) 0.9px, transparent 0.9px);
+  background-size: 22px 22px;
+}
+
+/* Smooth SVG Flow & Micro-Physics */
+@keyframes rtflow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+@keyframes rtflow-slow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+@keyframes rttick {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+@keyframes rthit {
+  0% { transform: translateX(0); }
+  22% { transform: translateX(-4px); }
+  48% { transform: translateX(3.5px); }
+  72% { transform: translateX(-1.5px); }
+  100% { transform: translateX(0); }
+}
+
+.wire-live {
+  stroke-dasharray: 4 5;
+  animation: rtflow 0.9s linear infinite;
+}
+.wire-retire {
+  stroke-dasharray: 2 5;
+  animation: rtflow-slow 1.9s linear infinite;
+}
+.wire-blocked {
+  stroke-dasharray: 3 4;
+}
+.wire-review {
+  stroke-dasharray: 2 5;
+  animation: rtflow-slow 2.1s linear infinite;
+}
+.anim-tick {
+  animation: rttick 0.38s ease-out;
+}
+.anim-hit {
+  animation: rthit 0.42s ease-out;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--sb-border-strong);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wire-live, .wire-retire, .wire-review, .anim-tick, .anim-hit {
+    animation: none !important;
+  }
+}

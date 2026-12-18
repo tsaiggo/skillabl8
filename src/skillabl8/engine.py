@@ -217,8 +217,9 @@ async def execute(
     max_tokens: int | None = None,
     existing: dict[TrialKey, Trial] | None = None,
     sandbox: SandboxMode = "off",
+    cancel: Callable[[], bool] | None = None,
 ) -> None:
-    """Bound concurrent pairs. Supports resuming verified trials, transient retries, token caps, and Layer 2 sandbox."""
+    """Bound concurrent pairs. Supports resuming verified trials, transient retries, token caps, cancellation, and Layer 2 sandbox."""
     if retries < 0 or retries > 5:
         raise ValueError("Retries must be between 0 and 5.")
     if max_tokens is not None and max_tokens < 1:
@@ -235,7 +236,7 @@ async def execute(
     async def worker() -> None:
         nonlocal isolation_failed, budget_exhausted, spent_tokens
         for model, task, repeat in pairs:
-            if isolation_failed or budget_exhausted:
+            if isolation_failed or budget_exhausted or (cancel and cancel()):
                 return
             # Avoid running the baseline first in every pair.
             order = ARMS if rng.getrandbits(1) else ARMS[::-1]
@@ -250,7 +251,7 @@ async def execute(
                 budget_exhausted = True
                 return
             for arm, prior in zip(order, cached, strict=True):
-                if isolation_failed:
+                if isolation_failed or (cancel and cancel()):
                     return
                 if model in stopped_models:
                     break
