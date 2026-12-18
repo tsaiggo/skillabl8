@@ -817,3 +817,75 @@ def test_workbench_judge_preview_and_run(tmp_path: Path, monkeypatch) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_case_and_suite_evidence_api_and_lan_privacy_guard(tmp_path: Path) -> None:
+    from skillabl8.demo import populate_workbench_demo
+
+    store = Store(tmp_path / "data")
+    demo_runs = populate_workbench_demo(store)
+    demo_run_id = str(demo_runs[0]["run_id"])
+
+    # Also store a private non-demo run to confirm LAN read-only blocks its transcript.
+    priv_skill = _skill(tmp_path, "priv", "priv-skill", "PRIVATE_RULE")
+    priv_plan = Experiment(
+        purpose="audit",
+        skill=priv_skill,
+        suite=_obj_suite(6),
+        suite_source="manual",
+        agent="codex",
+        agent_version="0.114.0",
+        models=["model-old"],
+        runs=1,
+        timeout=30,
+        jobs=1,
+    )
+    with store.record(priv_plan) as save:
+        asyncio.run(execute(_MatrixAgent(), priv_plan, save))
+
+    server = create_workbench_server(
+        store, host="127.0.0.1", port=0, lan=True, operator_token="sec-tok-123"
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. Public demo showcase case & suite are inspectable even in LAN read-only mode.
+        st, suite_data = _auth_request(f"{base}/api/suite?run_id={demo_run_id}")
+        assert st == 200, suite_data
+        assert suite_data["suite_targets"] == 6
+        assert suite_data["suite_controls"] == 1
+        assert len(suite_data["tasks"]) == 7
+
+        st, case_data = _auth_request(
+            f"{base}/api/case?run_id={demo_run_id}&model=atlas-mini&task_id=react-best-practices-t-1"
+        )
+        assert st == 200, case_data
+        assert case_data["kind"] == "target"
+        assert "Promise.all" in case_data["pairs"][0]["enabled"]["answer"]
+        assert case_data["pairs"][0]["enabled"]["passed"] is True
+
+        # 2. Private non-demo run is blocked with 403 until operator unlocks.
+        st, blocked = _auth_request(
+            f"{base}/api/case?run_id={priv_plan.id}&model=model-old&task_id=t1"
+        )
+        assert st == 403, blocked
+        assert blocked["locked"] is True
+
+        st, blocked_suite = _auth_request(f"{base}/api/suite?run_id={priv_plan.id}")
+        assert st == 403, blocked_suite
+
+        # 3. Unlocked operator can inspect private run case & suite cleanly.
+        st, allowed = _auth_request(
+            f"{base}/api/case?run_id={priv_plan.id}&model=model-old&task_id=t1",
+            token="sec-tok-123",
+        )
+        assert st == 200, allowed
+        assert allowed["prompt"] == "PRIVATE_PROMPT_TOKEN_1"
+        assert allowed["pairs"][0]["baseline"]["passed"] is False
+        assert allowed["pairs"][0]["enabled"]["passed"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

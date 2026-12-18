@@ -64,6 +64,7 @@ export interface ModelResult {
   partial_reads: number;
   not_observed_reads: number;
   total_reads: number;
+  control_regressions?: number;
   tokens_delta: number | null;
   latency_delta_ms: number | null;
   tasks: TaskDelta[];
@@ -76,6 +77,11 @@ export interface MatrixCell extends ModelResult {
   skill_sha256: string;
   suite_sha256: string;
   suite_source: string;
+  suite_targets?: number;
+  suite_controls?: number;
+  runs?: number;
+  benchmark_id?: string | null;
+  evaluators?: string[];
   agent: string;
   has_manual_tasks: boolean;
   has_saved_review: boolean;
@@ -90,6 +96,11 @@ export interface PublicRun {
   skill_sha256: string;
   suite_sha256: string;
   suite_source: string;
+  suite_targets?: number;
+  suite_controls?: number;
+  runs?: number;
+  benchmark_id?: string | null;
+  evaluators?: string[];
   track: TrackId;
   purpose: string;
   agent: string;
@@ -350,4 +361,84 @@ export interface BlindPairsResponse {
       B?: { status: string; captures: VisualCapture[] };
     }
   >;
+}
+
+export interface ExpectSummary {
+  evaluators: string[];
+  manual: boolean;
+  criteria: string[];
+  answer?: string;
+  contains?: string[];
+  files?: string[];
+  command?: string;
+}
+
+export interface TrialEvidence {
+  passed: boolean | null;
+  answer: string | null;
+  checks: Record<string, boolean>;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  elapsed_ms: number | null;
+  skill_read: string;
+  skill_read_evidence: string | null;
+  error: string | null;
+  sandbox?: {
+    backend: string;
+    exit_code: number | null;
+    passed: boolean;
+    timed_out: boolean;
+  };
+}
+
+export interface CaseEvidenceResponse {
+  run_id: string;
+  skill: string;
+  skill_sha256: string;
+  track: TrackId;
+  agent: string;
+  model: string;
+  task_id: string;
+  kind: string;
+  prompt: string;
+  expect: ExpectSummary;
+  suite_source: string;
+  suite_targets: number;
+  suite_controls: number;
+  runs: number;
+  benchmark_id: string | null;
+  evaluators: string[];
+  pairs: Array<{
+    repeat: number;
+    baseline: TrialEvidence | null;
+    enabled: TrialEvidence | null;
+  }>;
+}
+
+export interface SuiteOverviewTask {
+  task_id: string;
+  kind: string;
+  prompt: string;
+  expect: ExpectSummary;
+  per_model: Record<
+    string,
+    { baseline_passes: number; enabled_passes: number; complete_pairs: number }
+  >;
+}
+
+export interface SuiteOverviewResponse {
+  run_id: string;
+  skill: string;
+  skill_sha256: string;
+  suite_sha256: string;
+  suite_source: string;
+  track: TrackId;
+  agent: string;
+  models: string[];
+  suite_targets: number;
+  suite_controls: number;
+  runs: number;
+  benchmark_id: string | null;
+  evaluators: string[];
+  tasks: SuiteOverviewTask[];
 }

@@ -24,6 +24,7 @@ export function InspectorDrawer({
   onClose,
   onOpenReview,
   onOpenJudge,
+  onInspectCase,
 }: {
   item: InspectedSelection | null;
   lang: Language;
@@ -31,6 +32,7 @@ export function InspectorDrawer({
   onClose: () => void;
   onOpenReview: (runId: string) => void;
   onOpenJudge: (runId: string) => void;
+  onInspectCase?: (runId: string, model: string, taskId: string) => void;
 }) {
   useEffect(() => {
     if (!item) return;
@@ -271,8 +273,14 @@ export function InspectorDrawer({
                   </thead>
                   <tbody className="divide-y divide-border">
                     {result.tasks.map((tk) => (
-                      <tr key={tk.task_id} className="hover:bg-elevated/40">
-                        <td className="px-3 py-2 font-mono text-[11px] text-ink">{tk.task_id}</td>
+                      <tr
+                        key={tk.task_id}
+                        onClick={() => onInspectCase?.(item.runId, item.model, tk.task_id)}
+                        className="cursor-pointer hover:bg-elevated/60"
+                      >
+                        <td className="px-3 py-2 font-mono text-[11px] text-ink underline-offset-2 hover:underline">
+                          {tk.task_id}
+                        </td>
                         <td className="px-2.5 py-2 text-center font-mono text-[11px]">
                           <span
                             className={

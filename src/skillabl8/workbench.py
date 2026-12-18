@@ -551,9 +551,37 @@ def _infer_track(plan: Experiment) -> TrackId:
     return "workflow"
 
 
+def _suite_meta(plan: Experiment) -> dict[str, object]:
+    targets = 0
+    controls = 0
+    eval_names: set[str] = set()
+    rubrics = plan.suite.all_rubrics
+    for task in plan.suite.tasks:
+        is_ctrl = task.kind == "control" or (
+            task.id in rubrics and bool(rubrics[task.id].control)
+        )
+        if is_ctrl:
+            controls += 1
+        else:
+            targets += 1
+        eval_names.update(task.expect.evaluators)
+    return {
+        "suite_targets": targets,
+        "suite_controls": controls,
+        "runs": plan.runs,
+        "benchmark_id": (
+            ",".join(plan.suite.benchmark.packs)
+            if plan.suite.benchmark and plan.suite.benchmark.packs
+            else None
+        ),
+        "evaluators": sorted(eval_names),
+    }
+
+
 def _public_run(
     report: Report,
     *,
+    plan: Experiment,
     track: TrackId,
     has_saved_review: bool,
     has_manual_tasks: bool,
@@ -632,6 +660,25 @@ def _public_run(
             }
             for tid, ts in (targets.per_task or summ.per_task).items()
         ]
+        before_m, after_m = metrics["baseline"], metrics["enabled"]
+        tok_delta = (
+            dec.tokens_delta
+            if dec is not None
+            else (
+                after_m.tokens - before_m.tokens
+                if before_m.tokens is not None and after_m.tokens is not None
+                else None
+            )
+        )
+        lat_delta = (
+            dec.latency_delta_ms
+            if dec is not None
+            else (
+                after_m.elapsed_ms - before_m.elapsed_ms
+                if before_m.elapsed_ms is not None and after_m.elapsed_ms is not None
+                else None
+            )
+        )
         models_data[m] = {
             "action": demo_action or (dec.action if dec else "review"),
             "effect": dec.effect if dec else targets.verdict,
@@ -650,10 +697,12 @@ def _public_run(
             "partial_reads": reads.partial,
             "not_observed_reads": reads.not_observed,
             "total_reads": total_reads,
-            "tokens_delta": dec.tokens_delta if dec else None,
-            "latency_delta_ms": dec.latency_delta_ms if dec else None,
+            "control_regressions": len(assess.control_regressions),
+            "tokens_delta": tok_delta,
+            "latency_delta_ms": lat_delta,
             "tasks": tasks_list,
         }
+    smeta = _suite_meta(plan)
     return {
         "id": report.id,
         "created": report.created,
@@ -661,6 +710,7 @@ def _public_run(
         "skill_sha256": report.skill_sha256,
         "suite_sha256": report.suite_sha256,
         "suite_source": report.suite_source,
+        **smeta,
         "track": track,
         "purpose": report.purpose,
         "agent": report.agent,
@@ -755,6 +805,7 @@ def build_snapshot(
         run_track = _infer_track(plan)
         pub = _public_run(
             rep,
+            plan=plan,
             track=run_track,
             has_saved_review=review_path is not None,
             has_manual_tasks=has_manual,
@@ -778,6 +829,11 @@ def build_snapshot(
                     "skill_sha256": rep.skill_sha256,
                     "suite_sha256": rep.suite_sha256,
                     "suite_source": rep.suite_source,
+                    "suite_targets": pub["suite_targets"],
+                    "suite_controls": pub["suite_controls"],
+                    "runs": pub["runs"],
+                    "benchmark_id": pub["benchmark_id"],
+                    "evaluators": pub["evaluators"],
                     "agent": rep.agent,
                     "has_manual_tasks": has_manual,
                     "has_saved_review": review_path is not None,
@@ -986,6 +1042,140 @@ def _blind_pairs_payload(store: Store, run_id: str) -> dict[str, object]:
         "render_error": render_error,
         "pairs": pairs_out,
         "renders": renders,
+    }
+
+
+def _expect_summary(plan: Experiment, task_id: str) -> dict[str, object]:
+    task = next((t for t in plan.suite.tasks if t.id == task_id), None)
+    if task is None:
+        return {"evaluators": [], "manual": False, "criteria": []}
+    rubric = plan.suite.all_rubrics.get(task_id)
+    out: dict[str, object] = {
+        "evaluators": list(task.expect.evaluators),
+        "manual": bool(task.expect.manual),
+        "criteria": list(rubric.criteria) if rubric else [],
+    }
+    if task.expect.answer is not None:
+        out["answer"] = task.expect.answer
+    if task.expect.contains:
+        out["contains"] = list(task.expect.contains)
+    if task.expect.files:
+        out["files"] = sorted(task.expect.files.keys())
+    if task.expect.command is not None:
+        out["command"] = " ".join(task.expect.command.run)
+    return out
+
+
+def _trial_public(trial) -> dict[str, object] | None:
+    if trial is None:
+        return None
+    data: dict[str, object] = {
+        "passed": trial.passed,
+        "answer": trial.answer,
+        "checks": dict(trial.checks),
+        "input_tokens": trial.input_tokens,
+        "output_tokens": trial.output_tokens,
+        "elapsed_ms": trial.elapsed_ms,
+        "skill_read": trial.skill_read,
+        "skill_read_evidence": trial.skill_read_evidence,
+        "error": trial.error,
+    }
+    if trial.sandbox is not None:
+        data["sandbox"] = {
+            "backend": trial.sandbox.backend,
+            "exit_code": trial.sandbox.exit_code,
+            "passed": trial.sandbox.passed,
+            "timed_out": trial.sandbox.timed_out,
+        }
+    return data
+
+
+def _case_evidence_payload(
+    store: Store, run_id: str, model: str, task_id: str, *, authorized: bool
+) -> dict[str, object]:
+    plan, actual, _, _ = store._verified(run_id)
+    if plan.agent != "demo" and not authorized:
+        raise PermissionError("Unlock operator mode to inspect private task transcripts.")
+    if model not in plan.models:
+        raise ValueError(f"Model {model!r} is not part of run {run_id}.")
+    task = next((t for t in plan.suite.tasks if t.id == task_id), None)
+    if task is None:
+        raise ValueError(f"Task {task_id!r} not found in run {run_id}.")
+    smeta = _suite_meta(plan)
+    pairs: list[dict[str, object]] = []
+    for rep_idx in range(1, plan.runs + 1):
+        base_t = actual.get((model, task_id, rep_idx, "baseline"))
+        en_t = actual.get((model, task_id, rep_idx, "enabled"))
+        pairs.append(
+            {
+                "repeat": rep_idx,
+                "baseline": _trial_public(base_t),
+                "enabled": _trial_public(en_t),
+            }
+        )
+    rubric = plan.suite.all_rubrics.get(task_id)
+    kind = "control" if (task.kind == "control" or (rubric and rubric.control)) else task.kind
+    return {
+        "run_id": plan.id,
+        "skill": plan.skill.name,
+        "skill_sha256": plan.skill.sha256[:12],
+        "track": _infer_track(plan),
+        "agent": plan.agent,
+        "model": model,
+        "task_id": task.id,
+        "kind": kind,
+        "prompt": task.prompt,
+        "expect": _expect_summary(plan, task.id),
+        "suite_source": plan.suite_source,
+        **smeta,
+        "pairs": pairs,
+    }
+
+
+def _suite_overview_payload(
+    store: Store, run_id: str, *, authorized: bool
+) -> dict[str, object]:
+    plan, actual, _, _ = store._verified(run_id)
+    if plan.agent != "demo" and not authorized:
+        raise PermissionError("Unlock operator mode to inspect private eval suite tasks.")
+    smeta = _suite_meta(plan)
+    rubrics = plan.suite.all_rubrics
+    tasks_out: list[dict[str, object]] = []
+    for task in plan.suite.tasks:
+        is_ctrl = task.kind == "control" or (
+            task.id in rubrics and bool(rubrics[task.id].control)
+        )
+        per_model: dict[str, dict[str, int]] = {}
+        for m in plan.models:
+            bp = ep = cp = 0
+            for r in range(1, plan.runs + 1):
+                bt = actual.get((m, task.id, r, "baseline"))
+                et = actual.get((m, task.id, r, "enabled"))
+                if bt and et and bt.passed is not None and et.passed is not None:
+                    cp += 1
+                    bp += int(bt.passed)
+                    ep += int(et.passed)
+            per_model[m] = {"baseline_passes": bp, "enabled_passes": ep, "complete_pairs": cp}
+        tasks_out.append(
+            {
+                "task_id": task.id,
+                "kind": "control" if is_ctrl else task.kind,
+                "prompt": task.prompt,
+                "expect": _expect_summary(plan, task.id),
+                "per_model": per_model,
+            }
+        )
+    return {
+        "run_id": plan.id,
+        "skill": plan.skill.name,
+        "skill_sha256": plan.skill.sha256[:12],
+        "suite_sha256": plan.suite.sha256[:12],
+        "suite_source": plan.suite_source,
+        "track": _infer_track(plan),
+        "agent": plan.agent,
+        "models": list(plan.models),
+        **smeta,
+        "tasks": tasks_out,
     }
 
 
@@ -1507,6 +1697,36 @@ def create_workbench_server(
                     )
                     return
 
+                if parsed.path == "/api/case":
+                    run_id = (qs.get("run_id") or [""])[0].strip()
+                    model = (qs.get("model") or [""])[0].strip()
+                    task_id = (qs.get("task_id") or [""])[0].strip()
+                    if not run_id or not model or not task_id:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "Specify run_id, model, and task_id query parameters."},
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        _case_evidence_payload(
+                            store, run_id, model, task_id, authorized=self._is_authorized()
+                        ),
+                    )
+                    return
+                if parsed.path == "/api/suite":
+                    run_id = (qs.get("run_id") or [""])[0].strip()
+                    if not run_id:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST, {"error": "Specify run_id query parameter."}
+                        )
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        _suite_overview_payload(store, run_id, authorized=self._is_authorized()),
+                    )
+                    return
+
                 # Operator-only GET endpoints below
                 if not self._require_operator():
                     return
@@ -1534,6 +1754,10 @@ def create_workbench_server(
                     self._send_json(HTTPStatus.OK, _blind_pairs_payload(store, run_id))
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+            except PermissionError as exc:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN, {"error": str(exc), "locked": True}
+                )
             except ValueError as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST, {"error": _public_error(exc, redact_paths=lan)}

@@ -1,8 +1,9 @@
 import { Plus, Scale, Search, UserCheck } from "lucide-react";
 import type { Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
 import { TRACK_META, fmtPct, fmtPp, t } from "../i18n";
+import { describeModel } from "../modelMeta";
 import { ActionDot, TrackBadge, TrackIcon, actionTone } from "./Badges";
-import { SkillGateStage } from "./SkillGateStage";
+import { type GatePerspective, SkillGateStage } from "./SkillGateStage";
 
 export type ActionFilter = "all" | "keep" | "retire" | "remove" | "review";
 
@@ -32,6 +33,7 @@ function shortRisk(risk: string, _lang: Language): string {
 export function MatrixView({
   snapshot,
   lang,
+  perspective,
   activeSkill,
   activeModel,
   query,
@@ -39,6 +41,7 @@ export function MatrixView({
   filterTrack,
   filterAction,
   canOperate,
+  onPerspectiveChange,
   onSelectSkill,
   onSelectModel,
   onFilterTrack,
@@ -47,9 +50,12 @@ export function MatrixView({
   onGoCheck,
   onOpenReview,
   onOpenJudge,
+  onInspectCase,
+  onInspectSuite,
 }: {
   snapshot: WorkbenchSnapshot;
   lang: Language;
+  perspective: GatePerspective;
   activeSkill: string;
   activeModel: string;
   query: string;
@@ -57,6 +63,7 @@ export function MatrixView({
   filterTrack: TrackId | "all";
   filterAction: ActionFilter;
   canOperate: boolean;
+  onPerspectiveChange: (p: GatePerspective) => void;
   onSelectSkill: (skill: string) => void;
   onSelectModel: (model: string) => void;
   onFilterTrack: (track: TrackId | "all") => void;
@@ -65,6 +72,8 @@ export function MatrixView({
   onGoCheck: () => void;
   onOpenReview: (runId: string) => void;
   onOpenJudge: (runId: string) => void;
+  onInspectCase: (runId: string, model: string, taskId: string) => void;
+  onInspectSuite: (runId: string) => void;
 }) {
   const { kpis } = snapshot;
   const totalCells = kpis.keep_cells + kpis.retire_cells + kpis.remove_cells + kpis.review_cells;
@@ -106,6 +115,7 @@ export function MatrixView({
       <SkillGateStage
         snapshot={snapshot}
         lang={lang}
+        perspective={perspective}
         activeSkill={activeSkill}
         activeModel={activeModel}
         canOperate={canOperate}
@@ -113,6 +123,8 @@ export function MatrixView({
         onSelectModel={onSelectModel}
         onOpenReview={onOpenReview}
         onOpenJudge={onOpenJudge}
+        onInspectCase={onInspectCase}
+        onInspectSuite={onInspectSuite}
       />
 
       {/* Bottom Half: Six Tracks + Full Porcelain Decision Matrix */}
@@ -288,29 +300,46 @@ export function MatrixView({
                     </th>
                     {models.map((model) => {
                       const avg = modelAvgDelta(model);
+                      const meta = describeModel(model);
+                      const colActive = perspective === "model" && model === activeModel;
                       return (
                         <th
                           key={model}
-                          className="min-w-[185px] border-r border-border px-4 py-2.5 last:border-r-0"
+                          className={`min-w-[185px] border-r border-border px-4 py-2.5 last:border-r-0 ${
+                            colActive ? "bg-surface" : ""
+                          }`}
                         >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono text-xs font-semibold text-ink">
-                              {model}
-                            </span>
-                            {avg != null && (
-                              <span
-                                className={`font-mono text-[11px] font-semibold ${
-                                  avg > 0
-                                    ? "text-good"
-                                    : avg < 0
-                                      ? "text-bad"
-                                      : "text-ink-subtle"
-                                }`}
-                              >
-                                {fmtPp(avg)}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectModel(model);
+                              onPerspectiveChange("model");
+                            }}
+                            className="block w-full text-left hover:opacity-85"
+                            title={lang === "zh" ? `切换到 ${model} 视角` : `Inspect ${model} view`}
+                          >
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-mono text-xs font-semibold text-ink">
+                                {model}
                               </span>
-                            )}
-                          </div>
+                              {avg != null && (
+                                <span
+                                  className={`font-mono text-[11px] font-semibold ${
+                                    avg > 0
+                                      ? "text-good"
+                                      : avg < 0
+                                        ? "text-bad"
+                                        : "text-ink-subtle"
+                                  }`}
+                                >
+                                  {fmtPp(avg)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[9.5px] font-normal text-ink-subtle">
+                              {meta.badge}
+                            </div>
+                          </button>
                         </th>
                       );
                     })}

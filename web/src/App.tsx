@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  Cpu,
   Download,
   FlaskConical,
   Globe,
   KeyRound,
+  Layers,
   Lock,
   Menu,
   Moon,
@@ -26,6 +28,8 @@ import type {
 } from "./types";
 import { t } from "./i18n";
 import { type ActionFilter, MatrixView } from "./components/MatrixView";
+import { type GatePerspective } from "./components/SkillGateStage";
+import { type CaseDrawerTarget, CaseEvidenceDrawer } from "./components/CaseEvidenceDrawer";
 import { type InspectedSelection, InspectorDrawer } from "./components/InspectorDrawer";
 import { RunsView } from "./components/RunsView";
 import { CompareView } from "./components/CompareView";
@@ -68,12 +72,14 @@ export function App({ boot }: { boot: BootPayload }) {
   }, [boot.snapshot.skills, boot.snapshot.matrix]);
 
   const [tab, setTab] = useState<NavTab>("matrix");
+  const [perspective, setPerspective] = useState<GatePerspective>("skill");
   const [activeSkill, setActiveSkill] = useState(defaultSkill);
   const [activeModel, setActiveModel] = useState(boot.snapshot.models[0] ?? "");
   const [query, setQuery] = useState("");
   const [filterTrack, setFilterTrack] = useState<TrackId | "all">("all");
   const [filterAction, setFilterAction] = useState<ActionFilter>("all");
   const [inspected, setInspected] = useState<InspectedSelection | null>(null);
+  const [caseTarget, setCaseTarget] = useState<CaseDrawerTarget | null>(null);
   const [reviewTargetRun, setReviewTargetRun] = useState<string | null>(null);
   const [reviewInitialMode, setReviewInitialMode] = useState<"human" | "judge">("human");
 
@@ -246,8 +252,14 @@ export function App({ boot }: { boot: BootPayload }) {
 
   const headerMeta: Record<NavTab, { crumb: string; title: string }> = {
     matrix: {
-      crumb: "OBSERVE / ABLATION GATE",
-      title: activeSkill || "SkillAbl8 Observatory",
+      crumb:
+        perspective === "model"
+          ? "OBSERVE / ABLATION GATE · BY MODEL"
+          : "OBSERVE / ABLATION GATE · BY SKILL",
+      title:
+        perspective === "model"
+          ? activeModel || "Target Model"
+          : activeSkill || "SkillAbl8 Observatory",
     },
     check: {
       crumb: "EVALUATE / CHECK STUDIO",
@@ -450,6 +462,35 @@ export function App({ boot }: { boot: BootPayload }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {tab === "matrix" && (
+                <div className="inline-flex items-center rounded-lg border border-border bg-elevated p-0.5 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPerspective("skill")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      perspective === "skill"
+                        ? "bg-surface text-ink shadow-2xs"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <Layers className="h-3 w-3" />
+                    <span>By Skill</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPerspective("model")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      perspective === "model"
+                        ? "bg-surface text-ink shadow-2xs"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <Cpu className="h-3 w-3" />
+                    <span>By Model</span>
+                  </button>
+                </div>
+              )}
+
               <span className="hidden font-mono text-[11px] text-ink-subtle xl:inline">
                 {snapshot.kpis.skills_count} skills · {snapshot.kpis.models_count} models ·{" "}
                 {snapshot.kpis.total_runs} runs
@@ -504,6 +545,7 @@ export function App({ boot }: { boot: BootPayload }) {
               <MatrixView
                 snapshot={snapshot}
                 lang={lang}
+                perspective={perspective}
                 activeSkill={activeSkill}
                 activeModel={activeModel}
                 query={query}
@@ -511,6 +553,7 @@ export function App({ boot }: { boot: BootPayload }) {
                 filterTrack={filterTrack}
                 filterAction={filterAction}
                 canOperate={canOperate}
+                onPerspectiveChange={setPerspective}
                 onSelectSkill={setActiveSkill}
                 onSelectModel={setActiveModel}
                 onFilterTrack={setFilterTrack}
@@ -519,6 +562,12 @@ export function App({ boot }: { boot: BootPayload }) {
                 onGoCheck={() => selectTab("check")}
                 onOpenReview={(id) => openReviewForRun(id, "human")}
                 onOpenJudge={(id) => openReviewForRun(id, "judge")}
+                onInspectCase={(runId, model, taskId) =>
+                  setCaseTarget({ mode: "case", runId, model, taskId })
+                }
+                onInspectSuite={(runId) =>
+                  setCaseTarget({ mode: "suite", runId, model: activeModel })
+                }
               />
             )}
 
@@ -590,6 +639,19 @@ export function App({ boot }: { boot: BootPayload }) {
         onClose={() => setInspected(null)}
         onOpenReview={(id) => openReviewForRun(id, "human")}
         onOpenJudge={(id) => openReviewForRun(id, "judge")}
+        onInspectCase={(runId, model, taskId) =>
+          setCaseTarget({ mode: "case", runId, model, taskId })
+        }
+      />
+
+      {/* Case Evidence & Eval Suite Drawer */}
+      <CaseEvidenceDrawer
+        target={caseTarget}
+        live={boot.live}
+        lang={lang}
+        onClose={() => setCaseTarget(null)}
+        onSelectTarget={setCaseTarget}
+        onRequestUnlock={() => setUnlockOpen(true)}
       />
 
       {/* Modals */}
