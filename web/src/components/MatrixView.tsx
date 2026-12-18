@@ -1,11 +1,13 @@
-import { Plus, Search } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, Plus, Search } from "lucide-react";
 import type { Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
-import { TRACK_META, fmtPp, ppTooltip, t } from "../i18n";
+import { TRACK_META, fmtDeltaNum, fmtPp, ppTooltip, t } from "../i18n";
 import { describeModel } from "../modelMeta";
-import { TrackBadge, actionTone } from "./Badges";
+import { TrackBadge } from "./Badges";
 import { type GatePerspective, SkillGateStage } from "./SkillGateStage";
 
 export type ActionFilter = "all" | "keep" | "retire" | "remove" | "review";
+type SortKey = "lift" | "tokens" | "name";
 
 function matchesAction(action: string, filter: ActionFilter): boolean {
   if (filter === "all") return true;
@@ -15,94 +17,98 @@ function matchesAction(action: string, filter: ActionFilter): boolean {
   return action === "review" || action === "skip";
 }
 
-function DumbbellVector({
-  baselineRate,
-  enabledRate,
-  action,
-}: {
-  baselineRate: number | null;
-  enabledRate: number | null;
-  action: MatrixCell["action"];
-}) {
-  const basePct = Math.max(0, Math.min(100, (baselineRate ?? 0) * 100));
-  const enPct = Math.max(0, Math.min(100, (enabledRate ?? 0) * 100));
-  const left = Math.min(basePct, enPct);
-  const width = Math.abs(enPct - basePct);
-  const isRegress = enPct < basePct - 0.5;
-  const isTie = width < 0.8;
-  const tone = actionTone(action);
-
-  return (
-    <div className="relative h-3 flex-1">
-      {/* Subtle 0-100% baseline track */}
-      <div className="absolute inset-x-0 top-1/2 h-[1.5px] -translate-y-1/2 rounded-full bg-surface-2" />
-
-      {/* Connecting delta span (strictly from Baseline -> Enabled!) */}
-      {!isTie && (
-        <div
-          className={`absolute top-1/2 h-[3px] -translate-y-1/2 rounded-full ${
-            isRegress ? "bg-bad" : tone.bar
-          }`}
-          style={{ left: `${left}%`, width: `${width}%` }}
-        />
-      )}
-
-      {/* Baseline hollow dot */}
-      {!isTie && (
-        <span
-          className="absolute top-1/2 h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-ink-subtle bg-surface"
-          style={{ left: `${basePct}%` }}
-        />
-      )}
-
-      {/* Enabled solid dot (or clean blue/neutral ring on tie) */}
-      <span
-        className={`absolute top-1/2 h-[8px] w-[8px] -translate-x-1/2 -translate-y-1/2 rounded-full ${
-          isTie
-            ? action === "retire"
-              ? "border-[2px] border-retire bg-surface"
-              : "border-[2px] border-ink-subtle bg-surface"
-            : isRegress
-              ? "bg-bad ring-2 ring-surface"
-              : `${tone.bar} ring-2 ring-surface`
-        }`}
-        style={{ left: `${enPct}%` }}
-      />
-    </div>
-  );
+function shortModelChipLabel(model: string): string {
+  const clean = model.includes(":") ? model.split(":").slice(1).join(":") : model;
+  if (clean.startsWith("atlas-")) return clean.slice("atlas-".length);
+  if (clean.length <= 12) return clean;
+  return clean.replace(/^claude-/, "").replace(/^gemini-/, "").slice(0, 12);
 }
 
-function MatrixVerdictTag({ action }: { action: MatrixCell["action"] }) {
-  if (action === "keep" || action === "install" || action === "ship_v2") {
-    return (
-      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-medium text-ink-subtle">
-        <span className="h-1.5 w-1.5 rounded-full bg-good" />
-        <span>PASS</span>
-      </span>
-    );
+function chipToneClass(cell: MatrixCell): string {
+  if (cell.action === "remove" || cell.action === "keep_v1") {
+    return "bg-bad text-white border-bad";
   }
-  if (action === "retire" || action === "retire_both") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-retire/25 bg-retire-soft px-2 py-0.5 font-mono text-[9.5px] font-semibold text-retire">
-        <span className="h-1.5 w-1.5 rounded-full bg-retire" />
-        <span>RETIRE</span>
-      </span>
-    );
+  if (cell.action === "retire" || cell.action === "retire_both") {
+    return "bg-retire-soft text-retire border-retire/30";
   }
-  if (action === "remove" || action === "keep_v1") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-bad/25 bg-bad-soft px-2 py-0.5 font-mono text-[9.5px] font-semibold text-bad">
-        <span className="h-1.5 w-1.5 rounded-full bg-bad" />
-        <span>BLOCK</span>
-      </span>
-    );
+  if (cell.action === "review" || cell.action === "skip") {
+    return "bg-warn-soft text-warn border-warn/30";
   }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-warn/25 bg-warn-soft px-2 py-0.5 font-mono text-[9.5px] font-semibold text-warn">
-      <span className="h-1.5 w-1.5 rounded-full bg-warn" />
-      <span>REVIEW</span>
-    </span>
+  const d = cell.target_delta ?? 0;
+  if (d >= 0.9) return "bg-good text-white border-good";
+  if (d >= 0.7) return "bg-good/85 text-white border-good/85";
+  if (d >= 0.45) return "bg-good-soft text-good border-good/30";
+  return "bg-good-wash text-good border-good/20";
+}
+
+interface CrossGenVerdict {
+  label: string;
+  cls: string;
+}
+
+function deriveCrossGenVerdict(
+  cellsByModel: Array<{ model: string; cell: MatrixCell }>,
+  lang: Language,
+): CrossGenVerdict {
+  const blocks = cellsByModel.filter((x) => x.cell.action === "remove");
+  const retires = cellsByModel.filter((x) => x.cell.action === "retire");
+  const reviews = cellsByModel.filter(
+    (x) => x.cell.action === "review" || x.cell.action === "skip",
   );
+  const passes = cellsByModel.filter(
+    (x) => x.cell.action === "keep" || x.cell.action === "install",
+  );
+
+  if (blocks.length > 0) {
+    const miniOnly = blocks.every((b) => describeModel(b.model).tier === "Mini");
+    return {
+      label:
+        lang === "zh"
+          ? miniOnly
+            ? "小模型退化"
+            : "存在模型退化"
+          : miniOnly
+            ? "Mini Regression"
+            : "Model Regression",
+      cls: "bg-bad-soft text-bad border-bad/20",
+    };
+  }
+  if (retires.length > 0 && retires.length === cellsByModel.length) {
+    return {
+      label: lang === "zh" ? "已全面内化" : "Fully Internalized",
+      cls: "bg-retire-soft text-retire border-retire/25",
+    };
+  }
+  if (retires.length > 0) {
+    const frontierRetire = retires.some((r) => describeModel(r.model).tier === "Frontier");
+    return {
+      label:
+        lang === "zh"
+          ? frontierRetire
+            ? "前沿已内化"
+            : "部分已内化"
+          : frontierRetire
+            ? "Frontier Internalized"
+            : "Partially Internalized",
+      cls: "bg-retire-soft text-retire border-retire/25",
+    };
+  }
+  if (reviews.length > 0) {
+    return {
+      label: lang === "zh" ? "部分待复核" : "Needs Review",
+      cls: "bg-warn-soft text-warn border-warn/25",
+    };
+  }
+  if (passes.length > 0) {
+    return {
+      label: lang === "zh" ? "全模型有效" : "Universal Lift",
+      cls: "bg-good-soft text-good border-good/20",
+    };
+  }
+  return {
+    label: lang === "zh" ? "暂无结论" : "Pending",
+    cls: "bg-elevated text-ink-subtle border-border",
+  };
 }
 
 export function MatrixView({
@@ -154,27 +160,76 @@ export function MatrixView({
   const totalCells = kpis.keep_cells + kpis.retire_cells + kpis.remove_cells + kpis.review_cells;
   const q = query.trim().toLowerCase();
 
-  const skills = snapshot.skills.filter((name) => {
-    const tr = snapshot.skill_tracks[name] ?? "workflow";
-    if (filterTrack !== "all" && tr !== filterTrack) return false;
-    if (!q) return true;
-    return name.toLowerCase().includes(q) || tr.includes(q);
-  });
+  const [sortBy, setSortBy] = useState<SortKey>("lift");
+  const [sortDesc, setSortDesc] = useState(true);
 
-  const models = snapshot.models.filter((model) => {
-    if (!q) return true;
-    return (
-      model.toLowerCase().includes(q) ||
-      skills.some((sk) => sk.toLowerCase().includes(q) && snapshot.matrix[sk]?.[model])
-    );
-  });
+  function toggleSort(key: SortKey) {
+    if (sortBy === key) {
+      setSortDesc((d) => !d);
+    } else {
+      setSortBy(key);
+      setSortDesc(key !== "name");
+    }
+  }
 
-  const modelAvgDelta = (model: string): number | null => {
-    const vals = skills
-      .map((sk) => snapshot.matrix[sk]?.[model]?.target_delta)
-      .filter((v): v is number => v != null);
-    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-  };
+  const rows = useMemo(() => {
+    const out = snapshot.skills
+      .map((skill) => {
+        const track = snapshot.skill_tracks[skill] ?? "workflow";
+        const rowMap = snapshot.matrix[skill] ?? {};
+        const modelCells = snapshot.models
+          .map((m) => (rowMap[m] ? { model: m, cell: rowMap[m] } : null))
+          .filter((x): x is { model: string; cell: MatrixCell } => x !== null);
+
+        const deltas = modelCells
+          .map((x) => x.cell.target_delta)
+          .filter((v): v is number => v != null);
+        const avgDelta = deltas.length ? deltas.reduce((a, b) => a + b, 0) / deltas.length : null;
+
+        const tokVals = modelCells
+          .map((x) => x.cell.tokens_delta)
+          .filter((v): v is number => v != null);
+        const avgTokens = tokVals.length ? tokVals.reduce((a, b) => a + b, 0) / tokVals.length : null;
+
+        const hasMatchingAction =
+          filterAction === "all" ||
+          modelCells.some((x) => matchesAction(x.cell.action, filterAction));
+
+        return {
+          skill,
+          track,
+          modelCells,
+          avgDelta,
+          avgTokens,
+          verdict: deriveCrossGenVerdict(modelCells, lang),
+          hasMatchingAction,
+        };
+      })
+      .filter((r) => {
+        if (filterTrack !== "all" && r.track !== filterTrack) return false;
+        if (!r.hasMatchingAction) return false;
+        if (!q) return true;
+        return (
+          r.skill.toLowerCase().includes(q) ||
+          r.track.toLowerCase().includes(q) ||
+          r.modelCells.some((mc) => mc.model.toLowerCase().includes(q))
+        );
+      });
+
+    out.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === "lift") {
+        cmp = (a.avgDelta ?? -999) - (b.avgDelta ?? -999);
+      } else if (sortBy === "tokens") {
+        cmp = (a.avgTokens ?? 999999) - (b.avgTokens ?? 999999);
+      } else {
+        cmp = a.skill.localeCompare(b.skill);
+      }
+      if (cmp === 0) cmp = a.skill.localeCompare(b.skill);
+      return sortDesc ? -cmp : cmp;
+    });
+    return out;
+  }, [snapshot.skills, snapshot.skill_tracks, snapshot.matrix, snapshot.models, filterTrack, filterAction, q, sortBy, sortDesc, lang]);
 
   const verdictPills: Array<{ id: ActionFilter; label: string; count: number; dot?: string }> = [
     { id: "all", label: lang === "zh" ? "全部" : "All", count: totalCells },
@@ -183,6 +238,8 @@ export function MatrixView({
     { id: "remove", label: "Block", count: kpis.remove_cells, dot: "bg-bad" },
     { id: "review", label: "Review", count: kpis.review_cells, dot: "bg-warn" },
   ];
+
+  const SortIcon = sortDesc ? ArrowDown : ArrowUp;
 
   return (
     <div className="space-y-12">
@@ -203,17 +260,17 @@ export function MatrixView({
         onInspectSuite={onInspectSuite}
       />
 
-      {/* Section 02: Editorial Borderless-Vertical Benchmark Matrix */}
+      {/* Section 02: Ranked Skill Evaluation Leaderboard */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h2 className="font-display text-[22px] font-normal tracking-tight text-ink">
-              {lang === "zh" ? "Skill × Model 实证矩阵" : "Skill × Model Matrix"}
+              {lang === "zh" ? "Skill 实证排行榜" : "Skill Evaluation Leaderboard"}
             </h2>
             <p className="mt-0.5 text-xs text-ink-muted">
               {lang === "zh"
-                ? "空心点 ○ 为 Baseline，实心点 ● 为启用 Skill；pp 为通过率绝对差值（百分点）。"
-                : "Hollow dot ○ = Baseline, solid dot ● = Skill Enabled; pp = percentage points."}
+                ? "按跨模型平均 Lift 排序；点击任意模型芯片可立即联动上方 Gate 与证据条（pp = 百分点）。"
+                : "Ranked by cross-model average lift; click any model chip to sync the Gate above (pp = percentage points)."}
             </p>
           </div>
 
@@ -223,13 +280,13 @@ export function MatrixView({
               type="search"
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
-              placeholder={lang === "zh" ? "筛选 Skill / Model…" : "Filter skills, models…"}
+              placeholder={lang === "zh" ? "搜索 Skill / Model…" : "Search skills, models…"}
               className="w-full rounded-full border border-border bg-surface py-1.5 pr-3 pl-8 text-xs text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Single Unified Calm Filter Bar: Borderless Track Underline Tabs (Left) + Quiet Verdict Filter (Right) */}
+        {/* Unified Single Filter Strip: Borderless Track Tabs + Quiet Verdict Filter */}
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border/80">
           {snapshot.track_summary.length > 0 && (
             <div className="track-strip flex items-center gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -272,7 +329,6 @@ export function MatrixView({
             </div>
           )}
 
-          {/* Quiet Borderless Verdict Filter */}
           <div className="flex items-center gap-3 pb-2.5 font-mono text-[11px]">
             {verdictPills.map((p) => {
               const active = filterAction === p.id;
@@ -295,8 +351,8 @@ export function MatrixView({
           </div>
         </div>
 
-        {/* Pure-White Editorial Leaderboard Matrix (Horizontal Hairlines Only — Zero Vertical Borders!) */}
-        {!skills.length || !models.length ? (
+        {/* Ranked Leaderboard Table */}
+        {rows.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border-strong bg-surface p-12 text-center">
             <h3 className="text-sm font-semibold text-ink">{t(lang, "noResultsTitle")}</h3>
             <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-ink-muted">
@@ -317,144 +373,158 @@ export function MatrixView({
           </div>
         ) : (
           <div className="overflow-x-auto rounded-2xl border border-border bg-surface sheet-frame">
-            <table className="w-full border-collapse text-left">
+            <table className="w-full min-w-[740px] border-collapse text-left">
               <thead>
-                <tr className="border-b border-border/80">
-                  <th className="sticky left-0 z-10 w-[230px] min-w-[200px] bg-surface px-6 py-4 font-mono text-[10.5px] font-medium tracking-wider text-ink-subtle uppercase">
-                    Skill ({skills.length})
+                <tr className="border-b border-border/80 font-mono text-[10.5px] font-medium tracking-wider text-ink-subtle uppercase">
+                  <th className="w-14 py-3.5 pl-6">#</th>
+                  <th className="py-3.5 pr-4">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("name")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      <span>Skill</span>
+                      {sortBy === "name" && <SortIcon className="h-3 w-3 text-ink" />}
+                    </button>
                   </th>
-                  {models.map((model) => {
-                    const avg = modelAvgDelta(model);
-                    const meta = describeModel(model);
-                    const colActive = perspective === "model" && model === activeModel;
-                    return (
-                      <th key={model} className="min-w-[210px] bg-surface px-4 py-4">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectModel(model);
-                            onPerspectiveChange("model");
-                          }}
-                          className={`block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                            colActive ? "bg-canvas" : "hover:bg-canvas/60"
-                          }`}
-                        >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono text-xs font-semibold text-ink">
-                              {model}
-                            </span>
-                            {avg != null && (
-                              <span
-                                title={ppTooltip(lang)}
-                                className={`font-mono text-[11px] font-medium ${
-                                  avg > 0
-                                    ? "text-good"
-                                    : avg < 0
-                                      ? "text-bad"
-                                      : "text-ink-subtle"
-                                }`}
-                              >
-                                {fmtPp(avg)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[10px] font-normal text-ink-subtle">
-                            {meta.badge}
-                          </div>
-                        </button>
-                      </th>
-                    );
-                  })}
+                  <th className="w-[240px] px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("lift")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      <span>Avg Lift</span>
+                      {sortBy === "lift" && <SortIcon className="h-3 w-3 text-ink" />}
+                    </button>
+                  </th>
+                  <th className="px-4 py-3.5">Models</th>
+                  <th className="w-[105px] px-4 py-3.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("tokens")}
+                      className="inline-flex items-center justify-end gap-1 hover:text-ink"
+                    >
+                      <span>Tokens Δ</span>
+                      {sortBy === "tokens" && <SortIcon className="h-3 w-3 text-ink" />}
+                    </button>
+                  </th>
+                  <th className="w-[140px] py-3.5 pr-6 pl-4 text-right">
+                    {lang === "zh" ? "跨代结论" : "Verdict"}
+                  </th>
                 </tr>
               </thead>
+
               <tbody className="divide-y divide-border/60">
-                {skills.map((skill) => {
-                  const track = snapshot.skill_tracks[skill] ?? "workflow";
-                  const rowActive = skill === activeSkill;
+                {rows.map((row, idx) => {
+                  const isFocusedSkill = row.skill === activeSkill;
+                  const liftPct = Math.max(0, Math.min(100, Math.abs(row.avgDelta ?? 0) * 100));
+                  const hasBlock = row.modelCells.some((x) => x.cell.action === "remove");
+
                   return (
-                    <tr key={skill} className="group/row transition-colors hover:bg-canvas/35">
-                      <td className="sticky left-0 z-10 bg-surface px-6 py-4 align-middle group-hover/row:bg-canvas/35">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectSkill(skill);
-                            onPerspectiveChange("skill");
-                          }}
-                          className="block w-full text-left"
-                        >
-                          <div
-                            className={`text-[13.5px] tracking-tight ${
-                              rowActive ? "font-semibold text-ink" : "font-medium text-ink"
+                    <tr
+                      key={row.skill}
+                      onClick={() => {
+                        onSelectSkill(row.skill);
+                        onPerspectiveChange("skill");
+                      }}
+                      className={`cursor-pointer transition-colors ${
+                        isFocusedSkill ? "bg-canvas/90" : "hover:bg-canvas/45"
+                      }`}
+                    >
+                      {/* Rank */}
+                      <td className="py-4 pl-6 align-middle font-mono text-xs text-ink-subtle">
+                        {String(idx + 1).padStart(2, "0")}
+                      </td>
+
+                      {/* Skill + Track */}
+                      <td className="py-4 pr-4 align-middle">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`text-[13.5px] tracking-tight text-ink ${
+                              isFocusedSkill ? "font-semibold" : "font-medium"
                             }`}
                           >
-                            {skill}
-                          </div>
-                          <div className="mt-0.5">
-                            <TrackBadge track={track} lang={lang} />
-                          </div>
-                        </button>
+                            {row.skill}
+                          </span>
+                        </div>
+                        <div className="mt-0.5">
+                          <TrackBadge track={row.track} lang={lang} />
+                        </div>
                       </td>
-                      {models.map((model) => {
-                        const cell = snapshot.matrix[skill]?.[model];
-                        if (!cell || !matchesAction(cell.action, filterAction)) {
-                          return (
-                            <td
-                              key={model}
-                              className="px-4 py-3 align-middle font-mono text-xs text-ink-subtle/35"
-                            >
-                              <div className="px-3 py-2">—</div>
-                            </td>
-                          );
-                        }
-                        const isSelected = skill === activeSkill && model === activeModel;
-                        const basePct = Math.round(
-                          Math.max(0, Math.min(100, (cell.baseline_rate ?? 0) * 100)),
-                        );
-                        const enPct = Math.round(
-                          Math.max(0, Math.min(100, (cell.enabled_rate ?? 0) * 100)),
-                        );
 
-                        return (
-                          <td key={model} className="px-3 py-2.5 align-middle">
-                            <button
-                              type="button"
-                              onClick={() => onSelectCell(skill, model, cell)}
-                              className={`block w-full rounded-xl px-3.5 py-2.5 text-left transition-all ${
-                                isSelected
-                                  ? "bg-canvas ring-1 ring-ink/80"
-                                  : "hover:bg-canvas/85"
+                      {/* Avg Lift Bar + Readout */}
+                      <td className="px-4 py-4 align-middle">
+                        <div className="flex items-center gap-3">
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                (row.avgDelta ?? 0) < 0
+                                  ? "bg-bad"
+                                  : hasBlock
+                                    ? "bg-warn"
+                                    : "bg-good"
                               }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  title={ppTooltip(lang)}
-                                  className={`font-mono text-[15px] font-semibold tracking-tight ${
-                                    (cell.target_delta ?? 0) > 0
-                                      ? "text-good"
-                                      : (cell.target_delta ?? 0) < 0
-                                        ? "text-bad"
-                                        : "text-ink"
-                                  }`}
-                                >
-                                  {fmtPp(cell.target_delta)}
-                                </span>
-                                <MatrixVerdictTag action={cell.action} />
-                              </div>
+                              style={{ width: `${liftPct}%` }}
+                            />
+                          </div>
+                          <span
+                            title={ppTooltip(lang)}
+                            className={`w-[68px] shrink-0 text-right font-mono text-[13px] font-semibold ${
+                              (row.avgDelta ?? 0) > 0
+                                ? hasBlock
+                                  ? "text-ink"
+                                  : "text-good"
+                                : (row.avgDelta ?? 0) < 0
+                                  ? "text-bad"
+                                  : "text-ink-subtle"
+                            }`}
+                          >
+                            {fmtPp(row.avgDelta)}
+                          </span>
+                        </div>
+                      </td>
 
-                              <div className="mt-2.5 flex items-center gap-3">
-                                <DumbbellVector
-                                  baselineRate={cell.baseline_rate}
-                                  enabledRate={cell.enabled_rate}
-                                  action={cell.action}
-                                />
-                                <span className="w-[46px] shrink-0 text-right font-mono text-[10px] text-ink-subtle">
-                                  {basePct}→{enPct}%
-                                </span>
-                              </div>
-                            </button>
-                          </td>
-                        );
-                      })}
+                      {/* Per-Model Interactive Heat Chips */}
+                      <td className="px-4 py-4 align-middle">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {row.modelCells.map(({ model, cell }) => {
+                            const selectedChip =
+                              row.skill === activeSkill && model === activeModel;
+                            const basePct = Math.round((cell.baseline_rate ?? 0) * 100);
+                            const enPct = Math.round((cell.enabled_rate ?? 0) * 100);
+                            return (
+                              <button
+                                key={model}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectCell(row.skill, model, cell);
+                                }}
+                                title={`${model}: ${fmtPp(cell.target_delta)} (${basePct}% → ${enPct}%) · ${cell.action.toUpperCase()}`}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-transform hover:scale-[1.03] ${chipToneClass(cell)} ${
+                                  selectedChip ? "ring-2 ring-ink ring-offset-1 ring-offset-surface" : ""
+                                }`}
+                              >
+                                <span>{shortModelChipLabel(model)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </td>
+
+                      {/* Avg Token Overhead */}
+                      <td className="px-4 py-4 text-right align-middle font-mono text-xs text-ink-muted">
+                        {fmtDeltaNum(row.avgTokens, "tok")}
+                      </td>
+
+                      {/* Cross-Model Synthesis Verdict */}
+                      <td className="py-4 pr-6 pl-4 text-right align-middle">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap ${row.verdict.cls}`}
+                        >
+                          {row.verdict.label}
+                        </span>
+                      </td>
                     </tr>
                   );
                 })}
