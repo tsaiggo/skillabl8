@@ -26,7 +26,7 @@ function shortModelChipLabel(model: string): string {
 
 function chipToneClass(cell: MatrixCell): string {
   if (cell.action === "remove" || cell.action === "keep_v1") {
-    return "bg-bad text-white border-bad";
+    return "bg-bad text-white border-bad dark:bg-[#dc2626] dark:border-[#dc2626] dark:text-white";
   }
   if (cell.action === "retire" || cell.action === "retire_both") {
     return "bg-retire-soft text-retire border-retire/30";
@@ -35,8 +35,12 @@ function chipToneClass(cell: MatrixCell): string {
     return "bg-warn-soft text-warn border-warn/30";
   }
   const d = cell.target_delta ?? 0;
-  if (d >= 0.9) return "bg-good text-white border-good";
-  if (d >= 0.7) return "bg-good/85 text-white border-good/85";
+  if (d >= 0.9) {
+    return "bg-good text-white border-good dark:bg-[#10b981] dark:border-[#10b981] dark:text-[#042117]";
+  }
+  if (d >= 0.7) {
+    return "bg-good/85 text-white border-good/85 dark:bg-[#059669] dark:border-[#059669] dark:text-white";
+  }
   if (d >= 0.45) return "bg-good-soft text-good border-good/30";
   return "bg-good-wash text-good border-good/20";
 }

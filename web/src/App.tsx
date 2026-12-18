@@ -218,10 +218,10 @@ export function App({ boot }: { boot: BootPayload }) {
     void refreshSnapshot();
   }
 
-  const primaryTabs: Array<{ id: NavTab; label: string }> = [
-    { id: "matrix", label: lang === "zh" ? "评测展厅" : "Benchmarks" },
-    { id: "compare", label: "Compare" },
-    { id: "runs", label: "Runs" },
+  const primaryTabs: Array<{ id: NavTab; label: string; shortLabel: string }> = [
+    { id: "matrix", label: lang === "zh" ? "评测展厅" : "Benchmarks", shortLabel: lang === "zh" ? "展厅" : "Home" },
+    { id: "compare", label: "Compare", shortLabel: "Compare" },
+    { id: "runs", label: "Runs", shortLabel: "Runs" },
   ];
 
   const subPageTitles: Record<Exclude<NavTab, "matrix">, { title: string; desc: string }> = {
@@ -268,18 +268,25 @@ export function App({ boot }: { boot: BootPayload }) {
     <div className="min-h-screen bg-canvas text-ink antialiased">
       {/* Ultra-Clean Minimalist Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-border/80 bg-canvas/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-4 px-5 sm:px-8">
-          {/* Left: Serif Brand Wordmark */}
+        <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-2 px-4 sm:gap-4 sm:px-8">
+          {/* Left: Minimal Geometric 3-Bar Lift Mark + Serif Wordmark */}
           <button
             type="button"
             onClick={() => selectTab("matrix")}
-            className="font-display text-[20px] font-normal tracking-tight text-ink hover:opacity-80"
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-ink hover:opacity-80"
           >
-            SkillAbl8
+            <span className="inline-flex h-4 items-end gap-[2px]" aria-hidden="true">
+              <i className="block h-[42%] w-[3px] rounded-[1px] bg-ink/40" />
+              <i className="block h-[70%] w-[3px] rounded-[1px] bg-ink/75" />
+              <i className="block h-full w-[3px] rounded-[1px] bg-good" />
+            </span>
+            <span className="font-display text-[19px] font-normal tracking-tight sm:text-[20px]">
+              SkillAbl8
+            </span>
           </button>
 
-          {/* Center: 3 Calm Primary Links */}
-          <nav className="flex items-center gap-1 sm:gap-2" aria-label="Primary">
+          {/* Center: 3 Calm Primary Links (Zero Wrap on Mobile!) */}
+          <nav className="flex shrink-0 items-center gap-0.5 sm:gap-2" aria-label="Primary">
             {primaryTabs.map((item) => {
               const active = tab === item.id;
               return (
@@ -287,25 +294,26 @@ export function App({ boot }: { boot: BootPayload }) {
                   key={item.id}
                   type="button"
                   onClick={() => selectTab(item.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-[13px] transition-colors ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[12px] transition-colors sm:px-3.5 sm:text-[13px] ${
                     active
                       ? "bg-surface font-medium text-ink shadow-2xs ring-1 ring-border"
                       : "text-ink-muted hover:text-ink"
                   }`}
                 >
-                  {item.label}
+                  <span className="sm:hidden">{item.shortLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
           {/* Right: Quiet Studio Menu + Language + Theme */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <div ref={studioRef} className="relative">
               <button
                 type="button"
                 onClick={() => setStudioOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors sm:px-3 ${
                   studioOpen || tab === "check" || tab === "review" || tab === "reference"
                     ? "border-border-strong bg-surface text-ink"
                     : "border-transparent text-ink-muted hover:border-border hover:bg-surface hover:text-ink"
@@ -428,6 +436,19 @@ export function App({ boot }: { boot: BootPayload }) {
                       )}
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLang((l) => (l === "zh" ? "en" : "zh"));
+                      setStudioOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas sm:hidden"
+                  >
+                    <span>{lang === "zh" ? "Switch to English" : "切换为中文"}</span>
+                    <span className="font-mono text-[10px] text-ink-subtle">
+                      {lang === "zh" ? "EN" : "中"}
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
@@ -435,7 +456,7 @@ export function App({ boot }: { boot: BootPayload }) {
             <button
               type="button"
               onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
-              className="rounded-full px-2 py-1.5 font-mono text-[11px] text-ink-muted hover:text-ink"
+              className="hidden shrink-0 rounded-full px-2 py-1.5 font-mono text-[11px] text-ink-muted hover:text-ink sm:inline-flex"
               title="Toggle language"
             >
               {lang === "zh" ? "EN" : "中"}
@@ -580,6 +601,9 @@ export function App({ boot }: { boot: BootPayload }) {
                 candidates={snapshot.compare_candidates}
                 precomputed={snapshot.precomputed_compares}
                 lang={lang}
+                onInspectCase={(runId, model, taskId) =>
+                  setCaseTarget({ mode: "case", runId, model, taskId })
+                }
               />
             )}
 
@@ -615,6 +639,24 @@ export function App({ boot }: { boot: BootPayload }) {
             )}
           </div>
         )}
+
+        {/* Calm Editorial Methodology & Verification Footer */}
+        <footer className="mt-16 flex flex-col justify-between gap-2 border-t border-border/70 pt-6 font-mono text-[10.5px] text-ink-subtle sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="font-semibold text-ink-muted">SkillAbl8</span>
+            <span>·</span>
+            <span>Paired Isolation</span>
+            <span>·</span>
+            <span>Exact Sign Test (p &lt; 0.05)</span>
+            <span>·</span>
+            <span>Verified Skill Read</span>
+            <span>·</span>
+            <span>SHA-256 Ledger</span>
+          </div>
+          <div className="shrink-0">
+            {kpis.skills_count} skills · {kpis.models_count} models · {kpis.total_runs} verified runs
+          </div>
+        </footer>
       </main>
 
       {/* Inspector Drawer for Runs View */}

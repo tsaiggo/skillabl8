@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
   --color-canvas: var(--sb-canvas);
@@ -79,19 +80,19 @@
   --sb-ink-subtle: #737068;
   --sb-accent: #34d399;
   --sb-good: #34d399;
-  --sb-good-soft: rgba(16, 185, 129, 0.14);
+  --sb-good-soft: #122720;
   --sb-good-wash: rgba(16, 185, 129, 0.06);
   --sb-retire: #38bdf8;
-  --sb-retire-soft: rgba(56, 189, 248, 0.14);
+  --sb-retire-soft: #122331;
   --sb-retire-wash: rgba(56, 189, 248, 0.06);
   --sb-bad: #f87171;
-  --sb-bad-soft: rgba(248, 113, 113, 0.15);
+  --sb-bad-soft: #2c1716;
   --sb-bad-wash: rgba(248, 113, 113, 0.06);
   --sb-warn: #fbbf24;
-  --sb-warn-soft: rgba(251, 191, 36, 0.15);
+  --sb-warn-soft: #2a2013;
   --sb-warn-wash: rgba(251, 191, 36, 0.06);
   --sb-live: #a78bfa;
-  --sb-live-soft: rgba(167, 139, 250, 0.14);
+  --sb-live-soft: #211d32;
   --sb-dot: #2c2b28;
   --sb-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 40px -16px rgba(0, 0, 0, 0.65);
   --sb-node-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px -6px rgba(0, 0, 0, 0.5);

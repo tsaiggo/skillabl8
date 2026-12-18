@@ -10,11 +10,13 @@ export function CompareView({
   candidates,
   precomputed,
   lang,
+  onInspectCase,
 }: {
   live: boolean;
   candidates: CompareCandidate[];
   precomputed: CompareReport[];
   lang: Language;
+  onInspectCase?: (runId: string, model: string, taskId: string) => void;
 }) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [report, setReport] = useState<CompareReport | null>(precomputed[0] ?? null);
@@ -114,10 +116,16 @@ export function CompareView({
       {!loading && report && (
         <div className="overflow-hidden rounded-xl border border-border bg-surface">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
               <span>{report.v1_skill}</span>
+              <span className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted ring-1 ring-border">
+                v1 · {candidates[selectedIdx]?.v1_sha256 ?? report.v1_run_id.slice(0, 8)}
+              </span>
               <ArrowRight className="h-3.5 w-3.5 text-ink-subtle" />
-              <span>{report.v2_skill}</span>
+              {report.v2_skill !== report.v1_skill && <span>{report.v2_skill}</span>}
+              <span className="rounded bg-good-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-good ring-1 ring-good/25">
+                v2 · {candidates[selectedIdx]?.v2_sha256 ?? report.v2_run_id.slice(0, 8)}
+              </span>
             </div>
             <span className="font-mono text-[11px] text-ink-subtle">
               {report.models.length} models
@@ -195,20 +203,26 @@ export function CompareView({
                     </div>
                     <div className="flex flex-wrap gap-1 font-mono text-[10px]">
                       {row.improved_tasks.map((id) => (
-                        <span
+                        <button
                           key={`imp-${id}`}
-                          className="rounded bg-good-soft px-1.5 py-0.5 text-good"
+                          type="button"
+                          onClick={() => onInspectCase?.(report.v2_run_id, model, id)}
+                          className="rounded border border-good/25 bg-good-soft px-1.5 py-0.5 text-good transition-opacity hover:opacity-80"
+                          title={lang === "zh" ? "点击查看 v2 案例对比" : "Inspect v2 case diff"}
                         >
                           +{id}
-                        </span>
+                        </button>
                       ))}
                       {row.regressed_tasks.map((id) => (
-                        <span
+                        <button
                           key={`reg-${id}`}
-                          className="rounded bg-bad-soft px-1.5 py-0.5 text-bad"
+                          type="button"
+                          onClick={() => onInspectCase?.(report.v2_run_id, model, id)}
+                          className="rounded border border-bad/25 bg-bad-soft px-1.5 py-0.5 text-bad transition-opacity hover:opacity-80"
+                          title={lang === "zh" ? "点击查看 v2 案例对比" : "Inspect v2 case diff"}
                         >
                           −{id}
-                        </span>
+                        </button>
                       ))}
                       {row.unchanged_tasks.length > 0 && (
                         <span className="rounded bg-surface-2 px-1.5 py-0.5 text-ink-subtle">

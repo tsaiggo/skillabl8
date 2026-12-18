@@ -382,6 +382,16 @@ _DEMO_CASE_LIBRARY: dict[str, list[tuple[str, str, str, str]]] = {
     ],
 }
 
+_SKILL_TOKEN_OVERHEAD: dict[str, int] = {
+    "react-best-practices": 245,
+    "systematic-debugging": 195,
+    "frontend-design": 310,
+    "unslop": 138,
+    "agent-browser": 168,
+    "ticket-code": 82,
+}
+
+
 class _ScriptedWorkbenchDemo(Demo):
     def __init__(
         self,
@@ -396,14 +406,17 @@ class _ScriptedWorkbenchDemo(Demo):
     async def run(self, base: Path, task: Task, model: str) -> Completion:
         enabled = (base / MANIFEST).is_file()
         in_tok, out_tok = _TOKENS[model]
+        skill_extra = _SKILL_TOKEN_OVERHEAD.get(self.slug, 120) if enabled else 0
+        input_tokens = in_tok[0] + skill_extra
+        output_tokens = out_tok[enabled]
         read_state: SkillRead = "verified" if enabled else "unknown"
         read_ev: SkillReadEvidence | None = "api_injected" if enabled else None
         if task.kind == "control":
             ok = self.control_enabled_ok[model] if enabled else True
             return Completion(
                 answer=(task.expect.answer or "CTRL-OK") if ok else "OFF_SCOPE_TRIGGERED",
-                input_tokens=in_tok[enabled],
-                output_tokens=out_tok[enabled],
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
                 skill_read=read_state,
                 skill_read_evidence=read_ev,
             )
@@ -418,8 +431,8 @@ class _ScriptedWorkbenchDemo(Demo):
             ans = (task.expect.answer or "OK") if ok else "MISS"
         return Completion(
             answer=ans,
-            input_tokens=in_tok[enabled],
-            output_tokens=out_tok[enabled],
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             skill_read=read_state,
             skill_read_evidence=read_ev,
         )
