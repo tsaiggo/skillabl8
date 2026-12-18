@@ -557,9 +557,7 @@ def _suite_meta(plan: Experiment) -> dict[str, object]:
     eval_names: set[str] = set()
     rubrics = plan.suite.all_rubrics
     for task in plan.suite.tasks:
-        is_ctrl = task.kind == "control" or (
-            task.id in rubrics and bool(rubrics[task.id].control)
-        )
+        is_ctrl = task.kind == "control" or (task.id in rubrics and bool(rubrics[task.id].control))
         if is_ctrl:
             controls += 1
         else:
@@ -1132,9 +1130,7 @@ def _case_evidence_payload(
     }
 
 
-def _suite_overview_payload(
-    store: Store, run_id: str, *, authorized: bool
-) -> dict[str, object]:
+def _suite_overview_payload(store: Store, run_id: str, *, authorized: bool) -> dict[str, object]:
     plan, actual, _, _ = store._verified(run_id)
     if plan.agent != "demo" and not authorized:
         raise PermissionError("Unlock operator mode to inspect private eval suite tasks.")
@@ -1142,9 +1138,7 @@ def _suite_overview_payload(
     rubrics = plan.suite.all_rubrics
     tasks_out: list[dict[str, object]] = []
     for task in plan.suite.tasks:
-        is_ctrl = task.kind == "control" or (
-            task.id in rubrics and bool(rubrics[task.id].control)
-        )
+        is_ctrl = task.kind == "control" or (task.id in rubrics and bool(rubrics[task.id].control))
         per_model: dict[str, dict[str, int]] = {}
         for m in plan.models:
             bp = ep = cp = 0
@@ -1755,9 +1749,7 @@ def create_workbench_server(
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except PermissionError as exc:
-                self._send_json(
-                    HTTPStatus.FORBIDDEN, {"error": str(exc), "locked": True}
-                )
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "locked": True})
             except ValueError as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST, {"error": _public_error(exc, redact_paths=lan)}

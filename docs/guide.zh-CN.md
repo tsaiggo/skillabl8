@@ -51,7 +51,7 @@ uvx skillabl8 demo --compare
 uv run skillabl8 demo --workbench --html workbench.html
 ```
 
-`demo` 用固定的模拟回答跑三道题。加上 `--compare`，三个虚构模型会分别在 [12 道题](../src/skillabl8/example/comparison.yaml)上各做三次配对测试，共模拟执行 216 次。加上 `--workbench`，会在本地写入覆盖全部六大主赛道（`knowledge`、`workflow`、`visual`、`prose`、`tooling`、`meta`）与一组 `v1 → v2` 对比的 7 条模拟实验，可直接配合 `skillabl8 ui` 或 `--html` 离线浏览完整矩阵。安装依赖后即可离线运行。耗时反映本机运行模拟程序的时间，多模型示例中的 Token 用量也是模拟数据。
+`demo` 用固定的模拟回答跑三道题。加上 `--compare`，三个虚构模型会分别在 [12 道题](../src/skillabl8/example/comparison.yaml)上各做三次配对测试，共模拟执行 216 次。加上 `--workbench`，会在本地写入覆盖全部六大主赛道（`knowledge`、`workflow`、`visual`、`prose`、`tooling`、`meta`）、两大虚构厂商（`Atlas` 与 `Orion` 共 4 个模型）与一组 `v1 → v2` 对比的 7 条模拟实验，可直接配合 `skillabl8 ui` 或 `--html` 离线浏览完整双向 Ablation Gate 与实证榜单。安装依赖后即可离线运行。耗时反映本机运行模拟程序的时间，多模型示例中的 Token 用量也是模拟数据。
 
 ## 查找技能
 
@@ -582,7 +582,7 @@ uv run skillabl8 ui --lan
 uv run skillabl8 ui --export leaderboard.html
 ```
 
-默认仅绑定 `127.0.0.1`/`localhost` 并启用严格 CSP。开启 `--lan` 后，局域网访客可只读查看 **6 赛道洞察卡片**、**Skill × Model 矩阵与右侧详情抽屉**、**运行记录**与 **`v1 → v2` 对比**，完全不可见本机路径、环境变量和私密题面；在界面输入终端打印的一次性操作员 Token 后，可解锁 **Check Studio**（支持公共题包、作者自带 `evals.json`、两阶段盲合成含免费 Stage 1 摘要预览、实时试验动态与安全取消）、**人工盲评（快捷键 A/S、K/L）**、**一键 LLM Judge** 与 **`~/.skillabl8/config.toml` 默认配置持久化**（`0600` 权限，绝不落盘 API 密钥）。
+默认仅绑定 `127.0.0.1`/`localhost` 并启用严格 CSP。开启 `--lan` 后，局域网访客可只读查看 **双向 Magpie Ablation Gate**、**Model Provider 分组筛选**、**Skill Evaluation Leaderboard 实证榜单**、Demo **案例证据对比 / 完整测试集**、**运行记录**与 **`v1 → v2` 对比**，完全不可见本机路径、环境变量和私有实验的题面与回答（私有运行的 `/api/case` 与 `/api/suite` 在未解锁前返回 HTTP `403`）；在 `Studio` 菜单输入终端打印的一次性操作员 Token 后，可解锁 **Check Studio**（支持公共题包、作者自带 `evals.json`、两阶段盲合成含免费 Stage 1 摘要预览、实时试验动态与安全取消）、**人工盲评（快捷键 A/S、K/L）**、**一键 LLM Judge** 与 **`~/.skillabl8/config.toml` 默认配置持久化**（`0600` 权限，绝不落盘 API 密钥）。
 
 盲评打分以 `0600` 权限保存（`workbench_review.json`）并实时重算矩阵结论；工作台发起的 LLM Judge（或存入 `<数据目录>/<run-id>/judge.json` 的裁判结果）会自动计入矩阵，人工盲评优先级高于模型裁判。静态 `--export`（及页面顶栏导出按钮）严格走公开白名单，绝不泄露题面、回答、宿主机环境或本机路径。
 
