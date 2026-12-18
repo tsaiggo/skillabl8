@@ -1,20 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
-  Cpu,
+  ArrowLeft,
+  ChevronDown,
   Download,
+  Eye,
   FlaskConical,
-  Globe,
   KeyRound,
-  Layers,
   Lock,
-  Menu,
   Moon,
   RefreshCw,
   Settings,
   Shield,
   Sun,
-  X,
 } from "lucide-react";
 import { apiFetch, getStoredToken, setStoredToken } from "./api";
 import type {
@@ -83,10 +80,11 @@ export function App({ boot }: { boot: BootPayload }) {
   const [reviewTargetRun, setReviewTargetRun] = useState<string | null>(null);
   const [reviewInitialMode, setReviewInitialMode] = useState<"human" | "judge">("human");
 
+  const [studioOpen, setStudioOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [unlockOpen, setUnlockOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const studioRef = useRef<HTMLDivElement | null>(null);
 
   const canOperate = boot.live && authorized;
 
@@ -98,6 +96,24 @@ export function App({ boot }: { boot: BootPayload }) {
       // ignore
     }
   }, [dark]);
+
+  useEffect(() => {
+    if (!studioOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (studioRef.current && !studioRef.current.contains(e.target as Node)) {
+        setStudioOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setStudioOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [studioOpen]);
 
   useEffect(() => {
     if (snapshot.skills.length && !snapshot.skills.includes(activeSkill)) {
@@ -138,14 +154,29 @@ export function App({ boot }: { boot: BootPayload }) {
     if (res.ok) setSnapshot(res.data);
   }, [boot.live]);
 
+  const openReviewForRun = useCallback(
+    (runId: string, mode: "human" | "judge") => {
+      setStudioOpen(false);
+      if (!canOperate) {
+        setUnlockOpen(true);
+        return;
+      }
+      setInspected(null);
+      setReviewTargetRun(runId);
+      setReviewInitialMode(mode);
+      setTab("review");
+    },
+    [canOperate],
+  );
+
   const handleSelectCell = useCallback((skill: string, model: string, _cell: MatrixCell) => {
     setActiveSkill(skill);
     setActiveModel(model);
   }, []);
 
   const handleInspectRunModel = useCallback((run: PublicRun, model: string) => {
-    const mr = run.model_results[model];
-    if (!mr) return;
+    const result = run.model_results[model];
+    if (!result) return;
     setInspected({
       skill: run.skill,
       model,
@@ -156,480 +187,435 @@ export function App({ boot }: { boot: BootPayload }) {
       hasManualTasks: run.has_manual_tasks,
       hasSavedReview: run.has_saved_review,
       judge: run.judge,
-      result: mr,
+      result,
     });
-  }, []);
-
-  const openReviewForRun = useCallback((runId: string, mode: "human" | "judge") => {
-    setInspected(null);
-    setReviewTargetRun(runId);
-    setReviewInitialMode(mode);
-    setTab("review");
   }, []);
 
   const handleCheckCompleted = useCallback(
     async (skill: string | null, firstModel: string | null) => {
-      const res = await apiFetch<WorkbenchSnapshot>("/api/snapshot");
-      if (res.ok) {
-        setSnapshot(res.data);
-        setTab("matrix");
-        if (skill) setActiveSkill(skill);
-        if (firstModel) setActiveModel(firstModel);
-      }
+      await refreshSnapshot();
+      if (skill) setActiveSkill(skill);
+      if (firstModel) setActiveModel(firstModel);
+      setTab("matrix");
     },
-    [],
+    [refreshSnapshot],
   );
 
   function selectTab(next: NavTab) {
+    setStudioOpen(false);
     if ((next === "check" || next === "review") && boot.live && !authorized) {
       setUnlockOpen(true);
       return;
     }
     setTab(next);
-    setMobileNavOpen(false);
   }
 
-  function lockLanSession() {
+  function handleLockSession() {
+    setStudioOpen(false);
     setStoredToken("");
     setAuthorized(false);
     if (tab === "check" || tab === "review") setTab("matrix");
     void refreshSnapshot();
   }
 
-  const navGroups: Array<{
-    heading: string;
-    icon: typeof Activity;
-    items: Array<{
-      id: NavTab;
-      code: string;
-      zh: string;
-      badge?: number;
-      locked?: boolean;
-      hidden?: boolean;
-    }>;
-  }> = [
-    {
-      heading: "OBSERVE",
-      icon: Activity,
-      items: [
-        { id: "matrix", code: "GATE FLOW", zh: "Ablation Gate" },
-        { id: "runs", code: "RUNS", zh: "Runs 记录", badge: snapshot.kpis.total_runs },
-        {
-          id: "compare",
-          code: "COMPARE",
-          zh: "Compare v1→v2",
-          badge: snapshot.compare_candidates.length || undefined,
-        },
-      ],
-    },
-    {
-      heading: "EVALUATE",
-      icon: FlaskConical,
-      items: [
-        {
-          id: "check",
-          code: "CHECK STUDIO",
-          zh: "发起 Eval",
-          locked: boot.live && !authorized,
-          hidden: !boot.live,
-        },
-        {
-          id: "review",
-          code: "BLIND REVIEW",
-          zh: "Blind Review",
-          badge: snapshot.kpis.pending_blind_runs || undefined,
-          locked: boot.live && !authorized,
-          hidden: !boot.live,
-        },
-      ],
-    },
-    {
-      heading: "CONTROL",
-      icon: Shield,
-      items: [{ id: "reference", code: "TRACKS & ENV", zh: "Tracks & Env" }],
-    },
+  const primaryTabs: Array<{ id: NavTab; label: string }> = [
+    { id: "matrix", label: lang === "zh" ? "评测展厅" : "Benchmarks" },
+    { id: "compare", label: "Compare" },
+    { id: "runs", label: "Runs" },
   ];
 
-  const headerMeta: Record<NavTab, { crumb: string; title: string }> = {
-    matrix: {
-      crumb:
-        perspective === "model"
-          ? "OBSERVE / ABLATION GATE · BY MODEL"
-          : "OBSERVE / ABLATION GATE · BY SKILL",
-      title:
-        perspective === "model"
-          ? activeModel || "Target Model"
-          : activeSkill || "SkillAbl8 Observatory",
-    },
-    check: {
-      crumb: "EVALUATE / CHECK STUDIO",
-      title: lang === "zh" ? "发起 Paired Eval" : "New Paired Evaluation",
+  const subPageTitles: Record<Exclude<NavTab, "matrix">, { title: string; desc: string }> = {
+    compare: {
+      title: lang === "zh" ? "Skill 版本对比（v1 → v2）" : "Skill Version Comparison",
+      desc:
+        lang === "zh"
+          ? "同一测试集上的版本差异、净 Lift 与 Skill Read 变化。"
+          : "Paired diff across skill versions sharing a frozen eval suite.",
     },
     runs: {
-      crumb: "OBSERVE / EXPERIMENT LEDGER",
-      title: lang === "zh" ? "已核验 Runs 记录" : "Verified Experiment Runs",
+      title: lang === "zh" ? "历史运行记录" : "Verified Experiment Runs",
+      desc:
+        lang === "zh"
+          ? "每条 Run 均通过 SHA-256 证据校验，点击模型可查看单题明细。"
+          : "Every run is cryptographically verified before entering the benchmark matrix.",
     },
-    compare: {
-      crumb: "OBSERVE / ITERATION DIFF",
-      title: lang === "zh" ? "Skill 版本对比（v1 → v2）" : "Skill Version Comparison",
+    check: {
+      title: lang === "zh" ? "发起 Paired Eval" : "New Paired Evaluation",
+      desc:
+        lang === "zh"
+          ? "选择本机 Skill、题源与被测模型，免费预览 Trial 次数后启动。"
+          : "Configure skill, eval source, and models with exact trial previews.",
     },
     review: {
-      crumb: "EVALUATE / BLIND GRADING",
       title: "Blind Review & LLM Judge",
+      desc:
+        lang === "zh"
+          ? "隐藏模型与 Baseline/Enabled 身份，支持画廊盲评或正反双轮 LLM Judge。"
+          : "Unbiased A/B human grading and order-swapped cross-family LLM Judge.",
     },
     reference: {
-      crumb: "CONTROL / TAXONOMY & RUNTIME",
-      title: lang === "zh" ? "Tracks、Packs 与本机 Runtime" : "Tracks, Packs & Machine",
+      title: lang === "zh" ? "Tracks、Benchmark Packs 与 Runtime" : "Tracks, Packs & Runtime",
+      desc:
+        lang === "zh"
+          ? "六大能力赛道分类规范、内置共享题包与本机运行环境。"
+          : "Evaluation track taxonomy, built-in packs, and machine runtime status.",
     },
   };
 
-  const badgeText = !boot.live
-    ? "STATIC"
-    : !boot.lan
-      ? "LIVE"
-      : authorized
-        ? "LAN OPERATOR"
-        : "LAN READ-ONLY";
+  const { kpis } = snapshot;
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between px-4 py-5">
-      <div className="space-y-7">
-        {/* Crewline Serif Brand Wordmark */}
-        <div className="flex items-center justify-between px-1">
+  return (
+    <div className="min-h-screen bg-canvas text-ink antialiased">
+      {/* Ultra-Clean Minimalist Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-border/80 bg-canvas/85 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-4 px-5 sm:px-8">
+          {/* Left: Serif Brand Wordmark */}
           <button
             type="button"
             onClick={() => selectTab("matrix")}
-            className="flex items-baseline gap-2 text-left"
+            className="font-display text-[20px] font-normal tracking-tight text-ink hover:opacity-80"
           >
-            <span className="font-display text-[21px] font-normal tracking-tight text-ink">
-              SkillAbl8
-            </span>
+            SkillAbl8
           </button>
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen(false)}
-            className="rounded-md p-1 text-ink-muted hover:text-ink lg:hidden"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
-        {/* Grouped Monospace Nav (Crewline MONITOR / ORCHESTRATE / CONTROL style) */}
-        <nav className="space-y-6" aria-label="Primary">
-          {navGroups.map((group) => {
-            const visibleItems = group.items.filter((i) => !i.hidden);
-            if (!visibleItems.length) return null;
-            const GroupIcon = group.icon;
-            return (
-              <div key={group.heading} className="space-y-1.5">
-                <div className="flex items-center gap-1.5 px-1 font-mono text-[10px] font-semibold tracking-widest text-ink-subtle uppercase">
-                  <GroupIcon className="h-3 w-3 opacity-75" />
-                  <span>{group.heading}</span>
-                </div>
-                <div className="space-y-0.5 pl-4">
-                  {visibleItems.map((item) => {
-                    const active = tab === item.id;
-                    const label = lang === "zh" ? item.zh : item.code;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => selectTab(item.id)}
-                        className={`flex w-full items-center justify-between rounded-md px-1.5 py-1.5 text-left font-mono text-[11.5px] tracking-wide transition-colors ${
-                          active
-                            ? "font-semibold text-ink"
-                            : "text-ink-subtle hover:text-ink"
-                        }`}
-                      >
-                        <span className="flex items-center gap-1 truncate">
-                          {active && <span className="text-ink-subtle">../</span>}
-                          <span>{label}</span>
-                          {active && (
-                            <span
-                              className="ml-0.5 inline-block h-3 w-[5px] bg-ink"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </span>
-                        {item.locked ? (
-                          <Lock className="h-3 w-3 shrink-0 opacity-50" />
-                        ) : item.badge !== undefined ? (
-                          <span className="text-[10px] text-ink-subtle">{item.badge}</span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </nav>
-      </div>
+          {/* Center: 3 Calm Primary Links */}
+          <nav className="flex items-center gap-1 sm:gap-2" aria-label="Primary">
+            {primaryTabs.map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectTab(item.id)}
+                  className={`rounded-full px-3.5 py-1.5 text-[13px] transition-colors ${
+                    active
+                      ? "bg-surface font-medium text-ink shadow-2xs ring-1 ring-border"
+                      : "text-ink-muted hover:text-ink"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
 
-      {/* Whisper-Quiet Porcelain Bottom Controls */}
-      <div className="space-y-2 border-t border-border/80 pt-3">
-        {canOperate && (
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 font-mono text-[11px] text-ink-muted hover:bg-surface hover:text-ink"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span>{t(lang, "settings")}</span>
-          </button>
-        )}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1.5 font-mono text-[11px] text-ink-muted hover:border-border-strong hover:text-ink"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>{lang === "zh" ? "EN" : "中文"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDark((d) => !d)}
-            className="flex items-center justify-center rounded-md border border-border bg-surface p-1.5 text-ink-muted hover:border-border-strong hover:text-ink"
-            aria-label="Toggle theme"
-          >
-            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-          {boot.live && boot.lan && authorized && (
-            <button
-              type="button"
-              onClick={lockLanSession}
-              className="flex items-center justify-center rounded-md border border-border bg-surface p-1.5 text-ink-muted hover:border-border-strong hover:text-ink"
-              title={t(lang, "lockOperator")}
-            >
-              <Lock className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="flex min-h-screen bg-rail text-ink">
-      {/* Left Porcelain Navigation Rail */}
-      <aside className="sticky top-0 hidden h-screen w-[212px] shrink-0 lg:block">
-        {sidebarContent}
-      </aside>
-
-      {/* Mobile Drawer */}
-      {mobileNavOpen && (
-        <div
-          className="fixed inset-0 z-50 flex bg-black/35 backdrop-blur-[1px] lg:hidden"
-          onClick={() => setMobileNavOpen(false)}
-        >
-          <aside
-            className="h-full w-60 border-r border-border bg-rail shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
-
-      {/* Main Framed Porcelain Studio Sheet */}
-      <div className="flex min-w-0 flex-1 flex-col p-2 sm:p-3 lg:pl-0">
-        <div className="sheet-frame flex min-h-[calc(100vh-16px)] flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface sm:min-h-[calc(100vh-24px)]">
-          {/* Crewline-style Studio Sheet Top Bar */}
-          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-5 py-3.5 sm:px-6">
-            <div className="flex min-w-0 items-center gap-3">
+          {/* Right: Quiet Studio Menu + Language + Theme */}
+          <div className="flex items-center gap-1.5">
+            <div ref={studioRef} className="relative">
               <button
                 type="button"
-                onClick={() => setMobileNavOpen(true)}
-                className="rounded-md border border-border p-1.5 text-ink-muted lg:hidden"
-                aria-label="Open navigation"
+                onClick={() => setStudioOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  studioOpen || tab === "check" || tab === "review" || tab === "reference"
+                    ? "border-border-strong bg-surface text-ink"
+                    : "border-transparent text-ink-muted hover:border-border hover:bg-surface hover:text-ink"
+                }`}
               >
-                <Menu className="h-4 w-4" />
+                <span>Studio</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
               </button>
-              <div className="min-w-0">
-                <div className="font-mono text-[10px] font-medium tracking-widest text-ink-subtle uppercase">
-                  {headerMeta[tab].crumb}
+
+              {studioOpen && (
+                <div className="absolute right-0 mt-2 w-52 overflow-hidden rounded-xl border border-border bg-surface p-1.5 shadow-xl">
+                  {boot.live && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("check")}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <FlaskConical className="h-3.5 w-3.5 text-ink-muted" />
+                          <span>{lang === "zh" ? "发起 Eval" : "Run Check"}</span>
+                        </span>
+                        {!authorized && <Lock className="h-3 w-3 text-ink-subtle" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("review")}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Eye className="h-3.5 w-3.5 text-ink-muted" />
+                          <span>Blind Review</span>
+                        </span>
+                        {!authorized ? (
+                          <Lock className="h-3 w-3 text-ink-subtle" />
+                        ) : kpis.pending_blind_runs > 0 ? (
+                          <span className="font-mono text-[10px] text-warn">
+                            {kpis.pending_blind_runs}
+                          </span>
+                        ) : null}
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => selectTab("reference")}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-ink-muted" />
+                    <span>Tracks & Env</span>
+                  </button>
+
+                  {boot.live && (
+                    <>
+                      <div className="my-1 border-t border-border" />
+                      <a
+                        href="/api/export.html"
+                        download="skillabl8-workbench.html"
+                        onClick={() => setStudioOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                      >
+                        <Download className="h-3.5 w-3.5 text-ink-muted" />
+                        <span>{lang === "zh" ? "导出静态页" : "Export HTML"}</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudioOpen(false);
+                          void refreshSnapshot();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 text-ink-muted ${refreshing ? "animate-spin" : ""}`}
+                        />
+                        <span>{t(lang, "refresh")}</span>
+                      </button>
+                    </>
+                  )}
+
+                  {canOperate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudioOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-canvas"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-ink-muted" />
+                      <span>{t(lang, "settings")}</span>
+                    </button>
+                  )}
+
+                  {boot.live && boot.lan && (
+                    <>
+                      <div className="my-1 border-t border-border" />
+                      {authorized ? (
+                        <button
+                          type="button"
+                          onClick={handleLockSession}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-ink-muted hover:bg-canvas hover:text-ink"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          <span>{t(lang, "lockOperator")}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudioOpen(false);
+                            setUnlockOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-canvas"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-ink-muted" />
+                          <span>{lang === "zh" ? "解锁操作权限" : "Unlock Operator"}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
-                  <h1 className="font-display truncate text-[22px] leading-tight font-normal text-ink sm:text-[25px]">
-                    {headerMeta[tab].title}
-                  </h1>
-                  <span className="rounded-md bg-live-soft px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-live uppercase">
-                    {badgeText}
-                  </span>
-                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
+              className="rounded-full px-2 py-1.5 font-mono text-[11px] text-ink-muted hover:text-ink"
+              title="Toggle language"
+            >
+              {lang === "zh" ? "EN" : "中"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-muted hover:bg-surface hover:text-ink"
+              aria-label="Toggle theme"
+            >
+              {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Centered Editorial Container */}
+      <main className="mx-auto max-w-[1160px] px-5 pt-8 pb-20 sm:px-8 sm:pt-10">
+        {tab === "matrix" ? (
+          <div className="space-y-12">
+            {/* Calm Typographic Editorial Header (Zero Boxes!) */}
+            <section className="flex flex-col justify-between gap-6 border-b border-border/80 pb-7 md:flex-row md:items-end">
+              <div className="max-w-xl space-y-2">
+                <h1 className="font-display text-[30px] leading-[1.15] font-normal tracking-tight text-ink sm:text-[36px]">
+                  {lang === "zh"
+                    ? "Agent Skill 实证评测"
+                    : "Paired Skill Ablation Benchmarks"}
+                </h1>
+                <p className="text-[13.5px] leading-relaxed text-ink-muted">
+                  {lang === "zh"
+                    ? "隔离对比 Baseline 与启用 Skill 的真实通过率，判断每个 Skill 值得保留（Pass）、已被模型内化（Retire）还是引发退化（Block）。"
+                    : "Isolated paired trials measuring whether each skill helps (Pass), is already internalized (Retire), or regresses a model (Block)."}
+                </p>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {tab === "matrix" && (
-                <div className="inline-flex items-center rounded-lg border border-border bg-elevated p-0.5 font-mono text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setPerspective("skill")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                      perspective === "skill"
-                        ? "bg-surface text-ink shadow-2xs"
-                        : "text-ink-muted hover:text-ink"
-                    }`}
-                  >
-                    <Layers className="h-3 w-3" />
-                    <span>By Skill</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPerspective("model")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                      perspective === "model"
-                        ? "bg-surface text-ink shadow-2xs"
-                        : "text-ink-muted hover:text-ink"
-                    }`}
-                  >
-                    <Cpu className="h-3 w-3" />
-                    <span>By Model</span>
-                  </button>
+              {/* Pure Typographic Summary Counters */}
+              <div className="flex shrink-0 items-baseline gap-7 sm:gap-9">
+                <div>
+                  <div className="font-mono text-2xl font-semibold tracking-tight text-good">
+                    {kpis.keep_cells}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10.5px] tracking-wider text-ink-subtle uppercase">
+                    PASS
+                  </div>
                 </div>
-              )}
+                <div className="h-7 w-[1px] bg-border" />
+                <div>
+                  <div className="font-mono text-2xl font-semibold tracking-tight text-retire">
+                    {kpis.retire_cells}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10.5px] tracking-wider text-ink-subtle uppercase">
+                    RETIRE
+                  </div>
+                </div>
+                <div className="h-7 w-[1px] bg-border" />
+                <div>
+                  <div className="font-mono text-2xl font-semibold tracking-tight text-bad">
+                    {kpis.remove_cells}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10.5px] tracking-wider text-ink-subtle uppercase">
+                    BLOCK
+                  </div>
+                </div>
+                {kpis.review_cells > 0 && (
+                  <>
+                    <div className="h-7 w-[1px] bg-border" />
+                    <div>
+                      <div className="font-mono text-2xl font-semibold tracking-tight text-warn">
+                        {kpis.review_cells}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[10.5px] tracking-wider text-ink-subtle uppercase">
+                        REVIEW
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
 
-              <span className="hidden font-mono text-[11px] text-ink-subtle xl:inline">
-                {snapshot.kpis.skills_count} skills · {snapshot.kpis.models_count} models ·{" "}
-                {snapshot.kpis.total_runs} runs
-              </span>
-
-              {boot.live && (
-                <>
-                  <button
-                    type="button"
-                    onClick={refreshSnapshot}
-                    className="inline-flex items-center justify-center rounded-lg border border-border bg-surface p-2 text-ink-muted hover:border-border-strong hover:text-ink"
-                    title={t(lang, "refresh")}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                  </button>
-                  <a
-                    href="/api/export.html"
-                    download="skillabl8-workbench.html"
-                    className="hidden items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 font-mono text-[11px] font-semibold tracking-wide text-ink uppercase hover:border-border-strong sm:inline-flex"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>{lang === "zh" ? "导出静态页" : "EXPORT HTML"}</span>
-                  </a>
-                </>
-              )}
-
-              {canOperate ? (
-                <button
-                  type="button"
-                  onClick={() => selectTab("check")}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 font-mono text-[11px] font-semibold tracking-wide text-surface uppercase hover:opacity-88"
-                >
-                  <FlaskConical className="h-3.5 w-3.5" />
-                  <span>{lang === "zh" ? "发起 Eval" : "RUN CHECK"}</span>
-                </button>
-              ) : boot.live && boot.lan && !authorized ? (
-                <button
-                  type="button"
-                  onClick={() => setUnlockOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 font-mono text-[11px] font-semibold tracking-wide text-surface uppercase hover:opacity-88"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>{lang === "zh" ? "解锁操作" : "UNLOCK OPERATOR"}</span>
-                </button>
-              ) : null}
+            {/* Showcase Gate + Clean Matrix */}
+            <MatrixView
+              snapshot={snapshot}
+              lang={lang}
+              perspective={perspective}
+              activeSkill={activeSkill}
+              activeModel={activeModel}
+              query={query}
+              onQueryChange={setQuery}
+              filterTrack={filterTrack}
+              filterAction={filterAction}
+              canOperate={canOperate}
+              onPerspectiveChange={setPerspective}
+              onSelectSkill={setActiveSkill}
+              onSelectModel={setActiveModel}
+              onFilterTrack={setFilterTrack}
+              onFilterAction={setFilterAction}
+              onSelectCell={handleSelectCell}
+              onGoCheck={() => selectTab("check")}
+              onOpenReview={(id) => openReviewForRun(id, "human")}
+              onOpenJudge={(id) => openReviewForRun(id, "judge")}
+              onInspectCase={(runId, model, taskId) =>
+                setCaseTarget({ mode: "case", runId, model, taskId })
+              }
+              onInspectSuite={(runId) =>
+                setCaseTarget({ mode: "suite", runId, model: activeModel })
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="border-b border-border/80 pb-5">
+              <button
+                type="button"
+                onClick={() => selectTab("matrix")}
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-subtle hover:text-ink"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                <span>{lang === "zh" ? "返回评测展厅" : "Back to Benchmarks"}</span>
+              </button>
+              <h1 className="font-display mt-2 text-[28px] font-normal tracking-tight text-ink">
+                {subPageTitles[tab].title}
+              </h1>
+              <p className="mt-1 text-[13px] text-ink-muted">{subPageTitles[tab].desc}</p>
             </div>
-          </header>
 
-          {/* Studio Body */}
-          <main className="flex-1">
-            {tab === "matrix" && (
-              <MatrixView
-                snapshot={snapshot}
+            {tab === "runs" && (
+              <RunsView
+                runs={snapshot.runs}
                 lang={lang}
-                perspective={perspective}
-                activeSkill={activeSkill}
-                activeModel={activeModel}
                 query={query}
-                onQueryChange={setQuery}
                 filterTrack={filterTrack}
-                filterAction={filterAction}
                 canOperate={canOperate}
-                onPerspectiveChange={setPerspective}
-                onSelectSkill={setActiveSkill}
-                onSelectModel={setActiveModel}
-                onFilterTrack={setFilterTrack}
-                onFilterAction={setFilterAction}
-                onSelectCell={handleSelectCell}
-                onGoCheck={() => selectTab("check")}
+                onInspectRunModel={handleInspectRunModel}
                 onOpenReview={(id) => openReviewForRun(id, "human")}
                 onOpenJudge={(id) => openReviewForRun(id, "judge")}
-                onInspectCase={(runId, model, taskId) =>
-                  setCaseTarget({ mode: "case", runId, model, taskId })
-                }
-                onInspectSuite={(runId) =>
-                  setCaseTarget({ mode: "suite", runId, model: activeModel })
-                }
               />
             )}
 
-            {tab !== "matrix" && (
-              <div className="p-5 sm:p-6">
-                {tab === "runs" && (
-                  <RunsView
-                    runs={snapshot.runs}
-                    lang={lang}
-                    query={query}
-                    filterTrack={filterTrack}
-                    canOperate={canOperate}
-                    onInspectRunModel={handleInspectRunModel}
-                    onOpenReview={(id) => openReviewForRun(id, "human")}
-                    onOpenJudge={(id) => openReviewForRun(id, "judge")}
-                  />
-                )}
-
-                {tab === "compare" && (
-                  <CompareView
-                    live={boot.live}
-                    candidates={snapshot.compare_candidates}
-                    precomputed={snapshot.precomputed_compares}
-                    lang={lang}
-                  />
-                )}
-
-                {tab === "check" && canOperate && (
-                  <CheckStudioView
-                    lang={lang}
-                    benchmarks={snapshot.benchmarks}
-                    environment={snapshot.environment}
-                    config={config}
-                    query={query}
-                    onCompleted={handleCheckCompleted}
-                  />
-                )}
-
-                {tab === "review" && canOperate && (
-                  <ReviewJudgeView
-                    runs={snapshot.runs}
-                    lang={lang}
-                    config={config}
-                    initialRunId={reviewTargetRun}
-                    initialMode={reviewInitialMode}
-                    onSnapshotUpdated={setSnapshot}
-                  />
-                )}
-
-                {tab === "reference" && (
-                  <ReferenceView
-                    lang={lang}
-                    environment={snapshot.environment}
-                    tracks={snapshot.tracks}
-                    benchmarks={snapshot.benchmarks}
-                  />
-                )}
-              </div>
+            {tab === "compare" && (
+              <CompareView
+                live={boot.live}
+                candidates={snapshot.compare_candidates}
+                precomputed={snapshot.precomputed_compares}
+                lang={lang}
+              />
             )}
-          </main>
-        </div>
-      </div>
+
+            {tab === "check" && canOperate && (
+              <CheckStudioView
+                lang={lang}
+                benchmarks={snapshot.benchmarks}
+                environment={snapshot.environment}
+                config={config}
+                query={query}
+                onCompleted={handleCheckCompleted}
+              />
+            )}
+
+            {tab === "review" && canOperate && (
+              <ReviewJudgeView
+                runs={snapshot.runs}
+                lang={lang}
+                config={config}
+                initialRunId={reviewTargetRun}
+                initialMode={reviewInitialMode}
+                onSnapshotUpdated={setSnapshot}
+              />
+            )}
+
+            {tab === "reference" && (
+              <ReferenceView
+                lang={lang}
+                environment={snapshot.environment}
+                tracks={snapshot.tracks}
+                benchmarks={snapshot.benchmarks}
+              />
+            )}
+          </div>
+        )}
+      </main>
 
       {/* Inspector Drawer for Runs View */}
       <InspectorDrawer
