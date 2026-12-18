@@ -21,7 +21,7 @@ from .benchmarks import (
     suggest,
     validate_benchmark,
 )
-from .capabilities import classify
+from .capabilities import TrackId, classify, classify_tracks
 from .decisions import Decision, Upgrade
 from .engine import Experiment, Purpose, execute, preflight
 from .evaluators import parse_json
@@ -70,6 +70,8 @@ class Finding(StrictModel):
     controls: int
     evaluators: list[str]
     dependencies: list[str] = Field(default_factory=list)
+    track: TrackId | None = None
+    tracks: list[TrackId] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
     suggested_benchmarks: list[str] = Field(default_factory=list)
     benchmark: BenchmarkInfo | None = None
@@ -140,6 +142,7 @@ def _candidate(
         else generate(skill, allow_external=allow_external)
     )
     tags = classify(skill)
+    primary_track, all_tracks = classify_tracks(skill, capabilities=tags, dependencies=deps)
     if skip and unmatched_benchmark:
         # Restore the public diagnostic, never create trials for a saved empty entry.
         generated = plan_benchmarks(["auto"], tags, generated)
@@ -255,6 +258,8 @@ def _candidate(
             status=status,
             reason=reason,
             dependencies=deps,
+            track=primary_track,
+            tracks=all_tracks,
             capabilities=tags,
             suggested_benchmarks=suggest(tags),
             benchmark=benchmark_info(suite) if suite else None,
@@ -301,6 +306,7 @@ def prepare(
     author_evals: bool = False,
     benchmarks: list[str] | None = None,
     allow_external: bool = False,
+    track: TrackId | None = None,
 ) -> tuple[list[Candidate], list[str]]:
     if benchmarks and (plan or suite_path):
         raise ValueError("Use --benchmark separately from --suite or --plan.")
@@ -321,6 +327,8 @@ def prepare(
         ], []
     if plan is None:
         skills, warnings = scan(roots)
+        if track is not None:
+            skills = [s for s in skills if classify_tracks(s)[0] == track]
         return [
             _candidate(
                 skill,
@@ -459,6 +467,7 @@ async def run_audit(
         assert candidate.suite is not None
         experiment = Experiment(
             purpose=report.purpose,
+            track=item.track,
             candidate_ref=item.candidate_ref,
             skill=candidate.skill,
             suite=candidate.suite,

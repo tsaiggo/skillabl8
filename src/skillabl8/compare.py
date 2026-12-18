@@ -18,7 +18,7 @@ from .analysis import Pair, analyze
 from .author import inspect_author
 from .author_review import Key, read_review
 from .benchmarks import compose, resolve, validate_benchmark
-from .capabilities import classify
+from .capabilities import classify, classify_tracks
 from .decisions import Action, decide
 from .engine import Experiment, Trial, _trial, preflight
 from .evidence import classify_tasks
@@ -205,8 +205,10 @@ def prepare_compare_plans(
         )
     )
     Experiment.unique_models(models)
+    primary_track, _ = classify_tracks(v2)
     p1 = Experiment(
         purpose="audit",
+        track=primary_track,
         skill=v1,
         suite=resolved_suite,
         suite_source=source,
@@ -220,6 +222,7 @@ def prepare_compare_plans(
     )
     p2 = Experiment(
         purpose="audit",
+        track=primary_track,
         skill=v2,
         suite=resolved_suite,
         suite_source=source,

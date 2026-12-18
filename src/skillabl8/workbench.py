@@ -16,8 +16,10 @@ from urllib.parse import parse_qs, urlparse
 
 from . import benchmarks, sandbox, visual
 from .author_review import blind_form, render_visual_pairs
+from .capabilities import TRACKS, TrackId, classify_tracks, track_catalog
 from .compare import compare_runs
 from .decisions import decide
+from .engine import Experiment
 from .store import Report, Store
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -43,7 +45,31 @@ def _environment_status() -> dict[str, object]:
     }
 
 
-def _public_run(report: Report, *, has_saved_review: bool, has_manual_tasks: bool) -> dict:
+def _infer_track(plan: Experiment) -> TrackId:
+    if plan.track is not None:
+        return plan.track
+    if plan.suite.benchmark:
+        for pack in plan.suite.benchmark.packs:
+            if pack in benchmarks.BENCHMARKS:
+                return benchmarks.BENCHMARKS[pack].track
+    if gen := plan.suite.generation:
+        if gen.profile == "csv":
+            return "knowledge"
+        if gen.profile in ("property", "test_design", "review", "refactor"):
+            return "workflow"
+        if any(r.modality == "visual" for r in gen.rubrics.values()):
+            return "visual"
+    if (plan.skill.path / "SKILL.md").is_file():
+        try:
+            return classify_tracks(plan.skill)[0]
+        except ValueError:
+            pass
+    return "workflow"
+
+
+def _public_run(
+    report: Report, *, track: TrackId, has_saved_review: bool, has_manual_tasks: bool
+) -> dict:
     """Project a verified Report into strictly public aggregates (no prompts, answers, or paths)."""
     models_data: dict[str, dict] = {}
     for m in report.models:
@@ -104,6 +130,7 @@ def _public_run(report: Report, *, has_saved_review: bool, has_manual_tasks: boo
         "skill_sha256": report.skill_sha256,
         "suite_sha256": report.suite_sha256,
         "suite_source": report.suite_source,
+        "track": track,
         "purpose": report.purpose,
         "agent": report.agent,
         "models": report.models,
@@ -135,6 +162,7 @@ def build_snapshot(
     entries = store.history(limit)
     runs_public: list[dict] = []
     matrix: dict[str, dict[str, dict]] = {}
+    skill_tracks: dict[str, TrackId] = {}
     skills_seen: set[str] = set()
     models_seen: set[str] = set()
     unreadable = 0
@@ -157,12 +185,17 @@ def build_snapshot(
                 unreadable += 1
                 continue
 
+        run_track = _infer_track(plan)
         pub = _public_run(
-            rep, has_saved_review=review_path is not None, has_manual_tasks=has_manual
+            rep,
+            track=run_track,
+            has_saved_review=review_path is not None,
+            has_manual_tasks=has_manual,
         )
         runs_public.append(pub)
         by_suite[rep.suite_sha256].append(pub)
         skills_seen.add(rep.skill)
+        skill_tracks.setdefault(rep.skill, run_track)
         for m in rep.models:
             models_seen.add(m)
             # entries are newest-first: populate matrix with the latest verified run per (skill, model).
@@ -172,6 +205,7 @@ def build_snapshot(
                 skill_row[m] = {
                     "run_id": rep.id,
                     "created": rep.created,
+                    "track": run_track,
                     "skill_sha256": rep.skill_sha256,
                     "suite_sha256": rep.suite_sha256,
                     "suite_source": rep.suite_source,
@@ -232,6 +266,26 @@ def build_snapshot(
             else:
                 review_cells += 1
 
+    track_summary: list[dict[str, object]] = []
+    for tid, spec in TRACKS.items():
+        t_skills = [sk for sk in skills_seen if skill_tracks.get(sk) == tid]
+        t_cells = [cell for sk in t_skills for cell in matrix.get(sk, {}).values()]
+        deltas = [float(c["target_delta"]) for c in t_cells if c.get("target_delta") is not None]
+        track_summary.append(
+            {
+                "id": tid,
+                "title": spec.title,
+                "internalization_risk": spec.internalization_risk,
+                "skills_count": len(t_skills),
+                "cells_count": len(t_cells),
+                "keep_cells": sum(c["action"] in ("keep", "install") for c in t_cells),
+                "retire_cells": sum(c["action"] == "retire" for c in t_cells),
+                "remove_cells": sum(c["action"] == "remove" for c in t_cells),
+                "review_cells": sum(c["action"] in ("review", "skip") for c in t_cells),
+                "avg_delta": (sum(deltas) / len(deltas)) if deltas else None,
+            }
+        )
+
     pending_blind = sum(
         1
         for r in runs_public
@@ -250,6 +304,9 @@ def build_snapshot(
             "review_cells": review_cells,
             "pending_blind_runs": pending_blind,
         },
+        "tracks": track_catalog(),
+        "track_summary": track_summary,
+        "skill_tracks": skill_tracks,
         "skills": sorted(skills_seen),
         "models": sorted(models_seen),
         "matrix": matrix,

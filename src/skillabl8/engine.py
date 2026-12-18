@@ -22,6 +22,7 @@ from pydantic import (
 
 from . import providers
 from .agent import Agent, Arm, Completion, SkillRead, SkillReadEvidence
+from .capabilities import TrackId
 from .evidence import TaskEvidence
 from .sandbox import SandboxMode, SandboxResult, require_sandbox, run_sandbox_check
 from .skills import Skill, copy_skill
@@ -36,6 +37,7 @@ class Experiment(StrictModel):
     id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[0-9a-f]{32}$")
     created: datetime = Field(default_factory=lambda: datetime.now(UTC))
     resumed_from: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    track: TrackId | None = None
     skill: Skill
     suite: Suite
     suite_source: str = "manual"
@@ -56,6 +58,8 @@ class Experiment(StrictModel):
         data = handler(self)
         if self.resumed_from is None:
             data.pop("resumed_from", None)
+        if self.track is None:
+            data.pop("track", None)
         return data
 
     @field_validator("models")

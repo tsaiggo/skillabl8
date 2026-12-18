@@ -18,7 +18,7 @@ from pydantic import Field, ValidationError
 
 from . import providers
 from .audit import Candidate, prepare_try, save_suite
-from .capabilities import classify
+from .capabilities import TRACKS, TrackId, classify, classify_tracks
 from .generate import _manifest, detect_dependencies
 from .generation import _destination
 from .policy import implicit_issue
@@ -51,6 +51,8 @@ class CapabilityBrief(StrictModel):
     skill_name: Text
     skill_sha256: Fingerprint
     domain: Text
+    track: TrackId | None = None
+    tracks: list[TrackId] = Field(default_factory=list)
     capabilities: list[str] = Field(default_factory=list)
     section_topics: list[str] = Field(default_factory=list, max_length=12)
     modality: Literal["text", "visual"] = "text"
@@ -66,6 +68,8 @@ class CapabilityBrief(StrictModel):
         """Return only blind problem-space metadata. Skill name, hash, and path stay local."""
         return {
             "domain": self.domain,
+            "track": self.track,
+            "tracks": list(self.tracks),
             "capabilities": list(self.capabilities),
             "section_topics": list(self.section_topics),
             "modality": self.modality,
@@ -139,25 +143,45 @@ def _extract_headings(body: str, skill_name: str) -> list[str]:
     return topics
 
 
-def _default_out_of_scope(tags: list[str], zh: bool) -> list[str]:
+def _default_out_of_scope(track: TrackId, tags: list[str], zh: bool) -> list[str]:
     hints: list[str] = []
-    if any(t in tags for t in ("writing", "editing", "humanizing")):
+    if track == "prose" or any(t in tags for t in ("writing", "editing", "humanizing")):
         hints.append(
             "逐字提取给定文本中的编号、日期或条款，不得润色或改写措辞"
             if zh
             else "Extract exact IDs, dates, or verbatim clauses from a short note without rewriting prose"
         )
-    if any(t in tags for t in ("frontend", "visual-design")):
+    if track == "visual" or any(t in tags for t in ("frontend", "visual-design")):
         hints.append(
             "仅用纯文本列出规格要点或提取参数，不生成 HTML/CSS 代码"
             if zh
             else "Extract structured requirements or summarize a brief in plain text without designing HTML/CSS"
         )
-    if any(t in tags for t in ("review", "refactor", "test_design", "property")):
+    if track == "knowledge":
         hints.append(
-            "回答关于短代码片段的直接事实问题或提取函数名，不进行重构或修改"
+            "回答同框架下的一个简单事实查询或保持合法例外代码原样，不强行套用无关重构规则"
             if zh
-            else "Answer a direct factual lookup about a short snippet without refactoring or changing code"
+            else "Answer a direct factual lookup or preserve a valid intentional exception without forcing unrelated style rewrites"
+        )
+    if track == "workflow" or any(
+        t in tags for t in ("review", "refactor", "test_design", "property")
+    ):
+        hints.append(
+            "回答关于短代码片段的直接事实问题或提取函数名，不启动繁重的多步骤流程或修改代码"
+            if zh
+            else "Answer a direct factual lookup about a short snippet without launching heavyweight process ceremony or altering code"
+        )
+    if track == "tooling":
+        hints.append(
+            "仅从本地文本解析并输出字段值，明确不要调用任何外部 CLI、API 或浏览器工具"
+            if zh
+            else "Extract a local value directly from text without invoking external CLIs, APIs, or browser tools"
+        )
+    if track == "meta":
+        hints.append(
+            "使用相同业务词汇提出一个明确不需要路由、分流或安装 Skill 的直接事实提取任务"
+            if zh
+            else "Ask a direct factual question using similar domain terms that must NOT trigger routing, classification, or skill discovery"
         )
     if not hints:
         hints.append(
@@ -170,15 +194,17 @@ def _default_out_of_scope(tags: list[str], zh: bool) -> list[str]:
         if zh
         else "Complete a simple factual lookup or count in the same topical neighborhood that does not need specialized processing"
     )
-    return hints[:4]
+    return list(dict.fromkeys(hints))[:4]
 
 
 def _resolve_modality(
-    tags: list[str], modality: Literal["auto", "text", "visual"]
+    track: TrackId, tags: list[str], modality: Literal["auto", "text", "visual"]
 ) -> Literal["text", "visual"]:
     if modality in ("text", "visual"):
         return modality
-    return "visual" if any(t in tags for t in ("frontend", "visual-design")) else "text"
+    if track == "visual" or any(t in tags for t in ("frontend", "visual-design")):
+        return "visual"
+    return TRACKS[track].default_modality
 
 
 def extract_brief_local(
@@ -198,6 +224,7 @@ def extract_brief_local(
             "Pass --allow-external to synthesize response-level tasks anyway."
         )
     tags = classify(skill)
+    primary_track, all_tracks = classify_tracks(skill, capabilities=tags, dependencies=deps)
     zh = bool(re.search(r"[\u4e00-\u9fff]", skill.description))
     domain = _strip_skill_refs(skill.description, skill.name)
     if len(domain) < 8:
@@ -210,11 +237,13 @@ def extract_brief_local(
         skill_name=skill.name,
         skill_sha256=skill.sha256,
         domain=domain[:400],
+        track=primary_track,
+        tracks=all_tracks,
         capabilities=tags,
         section_topics=_extract_headings(body, skill.name),
-        modality=_resolve_modality(tags, modality),
+        modality=_resolve_modality(primary_track, tags, modality),
         language="zh" if zh else "en",
-        out_of_scope_hints=_default_out_of_scope(tags, zh),
+        out_of_scope_hints=_default_out_of_scope(primary_track, tags, zh),
         extraction_mode="local_stripped",
         extractor_model=None,
         blinded_from=["skill_body", "examples", "bundled_evals"],
@@ -283,6 +312,8 @@ def extract_brief_llm(
         skill_name=skill.name,
         skill_sha256=skill.sha256,
         domain=clean_domain,
+        track=base.track,
+        tracks=base.tracks,
         capabilities=base.capabilities,
         section_topics=clean_topics or base.section_topics,
         modality=base.modality,
@@ -317,8 +348,42 @@ def save_brief(path: Path, brief: CapabilityBrief, skill: Skill) -> Path:
     return dest
 
 
+_TRACK_GUIDANCE: dict[str, str] = {
+    "knowledge": (
+        "- TRACK (Knowledge & Best Practices): Focus targets on subtle framework/API pitfalls, "
+        "performance bottlenecks, and version-specific correctness. Controls should test legitimate "
+        "simple lookups or intentional exceptions where over-applying rules hurts accuracy.\n"
+    ),
+    "workflow": (
+        "- TRACK (Workflow & Process): Focus targets on multi-step diagnosis, verification-before-fix, "
+        "edge-case decomposition, and evidence-backed reasoning. Controls should be quick factual "
+        "tasks where heavyweight process ceremony would be wasteful or wrong.\n"
+    ),
+    "visual": (
+        "- TRACK (Visual & Aesthetic): Focus targets on distinctive hierarchy, intentional spacing, "
+        "typography, responsive clarity, and eliminating generic template clutter.\n"
+    ),
+    "prose": (
+        "- TRACK (Prose & Style): Include concrete numbers, dates, names, and constraints that MUST "
+        "be preserved verbatim while improving tone and clarity. Controls should demand exact "
+        "verbatim extraction without rewriting.\n"
+    ),
+    "tooling": (
+        "- TRACK (Tooling & Integration): Focus targets on accurate CLI/API usage, flag/payload "
+        "construction, auth/error boundaries, and safe dry-run planning. Controls should be local "
+        "text questions that must NOT reach for external tools.\n"
+    ),
+    "meta": (
+        "- TRACK (Meta & Routing): Focus targets on ambiguous routing, scope boundaries, and edge "
+        "classifications. Controls must share vocabulary with the domain while explicitly asking for "
+        "a non-routed literal answer.\n"
+    ),
+}
+
+
 def stage2_prompt(brief: CapabilityBrief, *, targets: int, controls: int, seed: int) -> str:
     """Build the strictly-blind Stage 2 synthesis prompt from ONLY the CapabilityBrief."""
+    track_note = _TRACK_GUIDANCE.get(brief.track or "", "")
     visual_note = ""
     if brief.modality == "visual":
         visual_note = (
@@ -349,6 +414,7 @@ def stage2_prompt(brief: CapabilityBrief, *, targets: int, controls: int, seed: 
         "neighborhood where applying specialized transformation/rewriting/over-engineering would "
         "hurt accuracy (for example: verbatim extraction, exact lookup, or preserving input as-is).\n"
         f"- {lang_note}\n"
+        f"{track_note}"
         f"{visual_note}"
         "- Each task object must have: `family` (short lowercase ASCII slug like `edge-case`), "
         "`prompt` (complete realistic user request), `files` (optional object mapping safe relative "
@@ -575,6 +641,8 @@ def synthesize_universal(
         "skill": skill.name,
         "skill_sha256": skill.sha256,
         "profile": "universal",
+        "track": brief.track,
+        "tracks": brief.tracks,
         "seed": seed,
         "targets": targets,
         "controls": controls,
