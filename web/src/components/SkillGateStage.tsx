@@ -1,22 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowUpRight,
-  Cpu,
-  Eye,
-  Layers,
-  RotateCw,
-  Scale,
-} from "lucide-react";
-import type { DecisionAction, Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
-import { TRACK_META, fmtDeltaNum, fmtPct, fmtPp, ppTooltip, t } from "../i18n";
+import { ArrowUpRight, Eye, RotateCw, Scale } from "lucide-react";
+import type { DecisionAction, Language, MatrixCell, WorkbenchSnapshot } from "../types";
+import { fmtDeltaNum, fmtPct, fmtPp, ppTooltip, t } from "../i18n";
 import { describeModel } from "../modelMeta";
 import { ActionBadge, ActionDot, actionTone } from "./Badges";
 
 export type GatePerspective = "skill" | "model";
 
-interface TreeGeom {
-  leg1: string;
-  branches: Record<string, { d: string; labelX: number; labelY: number }>;
+interface CurveGeom {
+  d: string;
+  pillX: number;
+  pillY: number;
+}
+
+interface StageGeom {
+  left: Record<string, CurveGeom>;
+  right: Record<string, CurveGeom>;
 }
 
 interface Pkt {
@@ -27,16 +26,16 @@ interface Pkt {
   color: string;
 }
 
-type BranchKind = "keep" | "retire" | "remove" | "review" | "empty";
+type VerdictKind = "keep" | "retire" | "remove" | "review";
 
-function verdictKind(action: DecisionAction): "keep" | "retire" | "remove" | "review" {
+function verdictKind(action: DecisionAction): VerdictKind {
   if (action === "keep" || action === "install" || action === "ship_v2") return "keep";
   if (action === "retire" || action === "retire_both") return "retire";
   if (action === "remove" || action === "keep_v1") return "remove";
   return "review";
 }
 
-function wireColor(kind: BranchKind): string {
+function wireColor(kind: VerdictKind): string {
   switch (kind) {
     case "keep":
       return "var(--sb-good)";
@@ -44,14 +43,12 @@ function wireColor(kind: BranchKind): string {
       return "var(--sb-retire)";
     case "remove":
       return "var(--sb-bad)";
-    case "review":
-      return "var(--sb-warn)";
     default:
-      return "var(--sb-border-strong)";
+      return "var(--sb-warn)";
   }
 }
 
-function branchPillLabel(kind: BranchKind): string {
+function pillText(kind: VerdictKind): string {
   switch (kind) {
     case "keep":
       return "PASS";
@@ -59,22 +56,38 @@ function branchPillLabel(kind: BranchKind): string {
       return "RETIRE";
     case "remove":
       return "BLOCK";
-    case "review":
-      return "REVIEW";
     default:
-      return "NONE";
+      return "REVIEW";
   }
+}
+
+function cubicCurve(x1: number, y1: number, x2: number, y2: number, pillT = 0.54): CurveGeom {
+  const dx = x2 - x1;
+  const cx1 = x1 + dx * 0.52;
+  const cy1 = y1;
+  const cx2 = x2 - dx * 0.48;
+  const cy2 = y2;
+  const mt = 1 - pillT;
+  const pillX =
+    mt * mt * mt * x1 +
+    3 * mt * mt * pillT * cx1 +
+    3 * mt * pillT * pillT * cx2 +
+    pillT * pillT * pillT * x2;
+  const pillY =
+    mt * mt * mt * y1 +
+    3 * mt * mt * pillT * cy1 +
+    3 * mt * pillT * pillT * cy2 +
+    pillT * pillT * pillT * y2;
+  return {
+    d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+    pillX,
+    pillY,
+  };
 }
 
 function shortTaskCode(taskId: string, skill: string): string {
   const prefix = `${skill}-`;
   return taskId.startsWith(prefix) ? taskId.slice(prefix.length) : taskId;
-}
-
-interface BucketItem {
-  skill: string;
-  cell: MatrixCell;
-  kind: "keep" | "retire" | "remove" | "review";
 }
 
 export function SkillGateStage({
@@ -109,129 +122,113 @@ export function SkillGateStage({
   const skills = snapshot.skills;
   const models = snapshot.models;
   const activeRow = snapshot.matrix[activeSkill] ?? {};
-  const activeTrack: TrackId = snapshot.skill_tracks[activeSkill] ?? "workflow";
-  const trackMeta = TRACK_META[activeTrack] ?? TRACK_META.workflow;
   const selectedCell: MatrixCell | undefined = activeRow[activeModel] ?? Object.values(activeRow)[0];
-  const activeModelMeta = describeModel(activeModel);
-
-  const modelBuckets = useMemo(() => {
-    const pass: BucketItem[] = [];
-    const mid: BucketItem[] = [];
-    const block: BucketItem[] = [];
-    let deltaSum = 0;
-    let deltaCount = 0;
-    for (const sk of skills) {
-      const cell = snapshot.matrix[sk]?.[activeModel];
-      if (!cell) continue;
-      if (cell.target_delta != null) {
-        deltaSum += cell.target_delta;
-        deltaCount += 1;
-      }
-      const kind = verdictKind(cell.action);
-      const item: BucketItem = { skill: sk, cell, kind };
-      if (kind === "keep") pass.push(item);
-      else if (kind === "remove") block.push(item);
-      else mid.push(item);
-    }
-    pass.sort((a, b) => (b.cell.target_delta ?? 0) - (a.cell.target_delta ?? 0));
-    mid.sort((a, b) => (b.cell.target_delta ?? 0) - (a.cell.target_delta ?? 0));
-    block.sort((a, b) => (a.cell.target_delta ?? 0) - (b.cell.target_delta ?? 0));
-    const hasRetire = mid.some((i) => i.kind === "retire");
-    const hasReview = mid.some((i) => i.kind === "review");
-    const midKind: BranchKind = hasRetire ? "retire" : hasReview ? "review" : "empty";
-    return {
-      pass,
-      mid,
-      block,
-      midKind,
-      total: pass.length + mid.length + block.length,
-      avgDelta: deltaCount ? deltaSum / deltaCount : null,
-    };
-  }, [skills, snapshot.matrix, activeModel]);
-
-  const branchSpecs = useMemo<Array<{ key: string; kind: BranchKind }>>(() => {
-    if (perspective === "skill") {
-      return models
-        .filter((m) => Boolean(activeRow[m]))
-        .map((m) => ({ key: m, kind: verdictKind(activeRow[m].action) }));
-    }
-    return [
-      { key: "bucket-pass", kind: modelBuckets.pass.length ? "keep" : "empty" },
-      { key: "bucket-mid", kind: modelBuckets.midKind },
-      { key: "bucket-block", kind: modelBuckets.block.length ? "remove" : "empty" },
-    ];
-  }, [perspective, models, activeRow, modelBuckets]);
 
   const [pulseSeq, setPulseSeq] = useState(1);
   const [gateTick, setGateTick] = useState(false);
   const [phaseReached, setPhaseReached] = useState(true);
-  const [topPkt, setTopPkt] = useState<Pkt | null>(null);
-  const [branchPkts, setBranchPkts] = useState<Record<string, Pkt | null>>({});
+  const [leftPkts, setLeftPkts] = useState<Record<string, Pkt | null>>({});
+  const [rightPkts, setRightPkts] = useState<Record<string, Pkt | null>>({});
 
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const sourceRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const gateRef = useRef<HTMLDivElement | null>(null);
-  const targetRefs = useRef<Record<string, HTMLElement | null>>({});
+  const skillRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const modelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const leftPathRefs = useRef<Record<string, SVGPathElement | null>>({});
+  const rightPathRefs = useRef<Record<string, SVGPathElement | null>>({});
 
-  const leg1Ref = useRef<SVGPathElement | null>(null);
-  const branchRefs = useRef<Record<string, SVGPathElement | null>>({});
+  const [geom, setGeom] = useState<StageGeom>({ left: {}, right: {} });
 
-  const [geom, setGeom] = useState<TreeGeom>({ leg1: "", branches: {} });
+  // Summarize each skill's overall dot color for quiet resting state in Skill focus
+  const skillSummaryDot = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const sk of skills) {
+      const cells = Object.values(snapshot.matrix[sk] ?? {});
+      const kinds = new Set(cells.map((c) => verdictKind(c.action)));
+      if (kinds.has("remove")) out[sk] = "bg-bad";
+      else if (kinds.has("retire")) out[sk] = "bg-retire";
+      else if (kinds.has("review")) out[sk] = "bg-warn";
+      else out[sk] = "bg-good";
+    }
+    return out;
+  }, [skills, snapshot.matrix]);
+
+  // Summarize each model's average lift + verdict breakdown for Model focus
+  const modelStats = useMemo(() => {
+    const out: Record<
+      string,
+      { avgDelta: number | null; pass: number; retire: number; block: number; review: number }
+    > = {};
+    for (const m of models) {
+      let sum = 0;
+      let count = 0;
+      let pass = 0;
+      let retire = 0;
+      let block = 0;
+      let review = 0;
+      for (const sk of skills) {
+        const c = snapshot.matrix[sk]?.[m];
+        if (!c) continue;
+        if (c.target_delta != null) {
+          sum += c.target_delta;
+          count += 1;
+        }
+        const k = verdictKind(c.action);
+        if (k === "keep") pass += 1;
+        else if (k === "retire") retire += 1;
+        else if (k === "remove") block += 1;
+        else review += 1;
+      }
+      out[m] = { avgDelta: count ? sum / count : null, pass, retire, block, review };
+    }
+    return out;
+  }, [skills, models, snapshot.matrix]);
 
   const measure = useCallback(() => {
-    const root = canvasRef.current;
-    const src = sourceRef.current;
-    const gt = gateRef.current;
-    if (!root || !src || !gt) return;
+    const root = stageRef.current;
+    const gate = gateRef.current;
+    if (!root || !gate) return;
 
     const rr = root.getBoundingClientRect();
-    const sR = src.getBoundingClientRect();
-    const gR = gt.getBoundingClientRect();
+    const gR = gate.getBoundingClientRect();
+    const gLeftX = gR.left - rr.left;
+    const gRightX = gR.right - rr.left;
+    const gCenterY = gR.top + gR.height / 2 - rr.top;
 
-    const cx = sR.left + sR.width / 2 - rr.left;
-    const leg1 = `M ${cx.toFixed(1)} ${(sR.bottom - rr.top).toFixed(1)} L ${cx.toFixed(1)} ${(gR.top - rr.top).toFixed(1)}`;
-
-    const gx = gR.left + gR.width / 2 - rr.left;
-    const gy = gR.bottom - rr.top;
-    const branches: TreeGeom["branches"] = {};
-
-    for (const spec of branchSpecs) {
-      const el = targetRefs.current[spec.key];
+    const left: Record<string, CurveGeom> = {};
+    for (const sk of skills) {
+      const el = skillRefs.current[sk];
       if (!el) continue;
-      const mR = el.getBoundingClientRect();
-      const tx = mR.left + mR.width / 2 - rr.left;
-      const ty = mR.top - rr.top;
-      const midY = gy + Math.min(28, (ty - gy) * 0.36);
-      const dx = tx - gx;
-      const r = Math.min(14, Math.abs(dx) / 2, Math.max(4, (ty - gy) * 0.22));
-
-      let d: string;
-      if (Math.abs(dx) < 3) {
-        d = `M ${gx.toFixed(1)} ${gy.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
-      } else {
-        const sgn = dx > 0 ? 1 : -1;
-        d = [
-          `M ${gx.toFixed(1)} ${gy.toFixed(1)}`,
-          `L ${gx.toFixed(1)} ${(midY - r).toFixed(1)}`,
-          `Q ${gx.toFixed(1)} ${midY.toFixed(1)} ${(gx + sgn * r).toFixed(1)} ${midY.toFixed(1)}`,
-          `L ${(tx - sgn * r).toFixed(1)} ${midY.toFixed(1)}`,
-          `Q ${tx.toFixed(1)} ${midY.toFixed(1)} ${tx.toFixed(1)} ${(midY + r).toFixed(1)}`,
-          `L ${tx.toFixed(1)} ${ty.toFixed(1)}`,
-        ].join(" ");
-      }
-      branches[spec.key] = {
-        d,
-        labelX: tx,
-        labelY: midY + (ty - midY) * 0.52,
-      };
+      const r = el.getBoundingClientRect();
+      left[sk] = cubicCurve(
+        r.right - rr.left,
+        r.top + r.height / 2 - rr.top,
+        gLeftX,
+        gCenterY,
+        0.48,
+      );
     }
 
-    setGeom({ leg1, branches });
-  }, [branchSpecs]);
+    const right: Record<string, CurveGeom> = {};
+    for (const m of models) {
+      const el = modelRefs.current[m];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      right[m] = cubicCurve(
+        gRightX,
+        gCenterY,
+        r.left - rr.left,
+        r.top + r.height / 2 - rr.top,
+        0.54,
+      );
+    }
+
+    setGeom({ left, right });
+  }, [skills, models]);
 
   useLayoutEffect(() => {
     measure();
-    const el = canvasRef.current;
+    const el = stageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => measure());
     ro.observe(el);
@@ -242,12 +239,13 @@ export function SkillGateStage({
     };
   }, [measure, activeSkill, activeModel, perspective]);
 
+  // Smooth bidirectional 60fps packet animation
   useEffect(() => {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
       setPhaseReached(true);
-      setTopPkt(null);
-      setBranchPkts({});
+      setLeftPkts({});
+      setRightPkts({});
       return;
     }
 
@@ -258,99 +256,185 @@ export function SkillGateStage({
     let ticked = false;
     let reached = false;
     const t0 = performance.now();
-    const T1 = 360;
-    const T2 = 900;
+    const T1 = 420;
+    const T2 = 860;
     const TOTAL = T1 + T2;
 
     const frame = (now: number) => {
       const dt = now - t0;
-      if (dt <= T1) {
-        const p = leg1Ref.current;
-        if (p) {
-          const pt = p.getPointAtLength(p.getTotalLength() * (dt / T1));
-          setTopPkt({ x: pt.x, y: pt.y, opacity: 1, r: 4, color: "var(--sb-ink)" });
-        }
-        setBranchPkts({});
-      } else {
-        setTopPkt(null);
-        if (!ticked) {
-          ticked = true;
-          setGateTick(true);
-          window.setTimeout(() => setGateTick(false), 380);
-        }
-        const f = Math.min(1, (dt - T1) / T2);
-        const ease = 1 - Math.pow(1 - f, 2.2);
-        const next: Record<string, Pkt | null> = {};
 
-        for (const spec of branchSpecs) {
-          const pEl = branchRefs.current[spec.key];
-          if (!pEl || spec.kind === "empty") {
-            next[spec.key] = null;
-            continue;
+      if (perspective === "skill") {
+        // Phase 1: active Skill -> Gate. Phase 2: Gate -> all Models (pass/retire/block/review)
+        if (dt <= T1) {
+          const p = leftPathRefs.current[activeSkill];
+          if (p) {
+            const pt = p.getPointAtLength(p.getTotalLength() * (dt / T1));
+            setLeftPkts({ [activeSkill]: { x: pt.x, y: pt.y, opacity: 1, r: 4, color: "var(--sb-ink)" } });
           }
-          const len = pEl.getTotalLength();
-          if (spec.kind === "keep") {
-            const pt = pEl.getPointAtLength(len * ease);
-            next[spec.key] = {
-              x: pt.x,
-              y: pt.y,
-              opacity: f > 0.9 ? (1 - f) * 10 : 1,
-              r: 4.2,
-              color: wireColor("keep"),
-            };
-          } else if (spec.kind === "retire") {
-            const pt = pEl.getPointAtLength(len * Math.min(0.7, ease * 0.75));
-            const fade = f < 0.6 ? 1 : Math.max(0, 1 - (f - 0.6) / 0.4);
-            next[spec.key] = {
-              x: pt.x,
-              y: pt.y,
-              opacity: fade,
-              r: 4 + (1 - fade) * 3.5,
-              color: wireColor("retire"),
-            };
-          } else if (spec.kind === "remove") {
-            const frac =
-              f < 0.6
-                ? (f / 0.6) * 0.78
-                : 0.78 - Math.sin(((f - 0.6) / 0.4) * Math.PI * 0.75) * 0.16;
-            const pt = pEl.getPointAtLength(len * Math.max(0, frac));
-            next[spec.key] = {
-              x: pt.x,
-              y: pt.y,
-              opacity: f < 0.78 ? 1 : Math.max(0, (1 - f) / 0.22),
-              r: 4.2,
-              color: wireColor("remove"),
-            };
-          } else {
-            const pt = pEl.getPointAtLength(len * Math.min(0.55, ease * 0.6));
-            next[spec.key] = {
-              x: pt.x,
-              y: pt.y,
-              opacity: f < 0.85 ? 0.9 : Math.max(0, (1 - f) * 6),
-              r: 3.8,
-              color: wireColor("review"),
-            };
+          setRightPkts({});
+        } else {
+          setLeftPkts({});
+          if (!ticked) {
+            ticked = true;
+            setGateTick(true);
+            window.setTimeout(() => setGateTick(false), 380);
+          }
+          const f = Math.min(1, (dt - T1) / T2);
+          const ease = 1 - Math.pow(1 - f, 2.2);
+          const nextR: Record<string, Pkt | null> = {};
+
+          for (const m of models) {
+            const cell = activeRow[m];
+            const pEl = rightPathRefs.current[m];
+            if (!cell || !pEl) continue;
+            const kind = verdictKind(cell.action);
+            const len = pEl.getTotalLength();
+            if (kind === "keep") {
+              const pt = pEl.getPointAtLength(len * ease);
+              nextR[m] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f > 0.9 ? (1 - f) * 10 : 1,
+                r: 4.2,
+                color: wireColor("keep"),
+              };
+            } else if (kind === "retire") {
+              const pt = pEl.getPointAtLength(len * Math.min(0.66, ease * 0.72));
+              const fade = f < 0.58 ? 1 : Math.max(0, 1 - (f - 0.58) / 0.42);
+              nextR[m] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: fade,
+                r: 3.8 + (1 - fade) * 3,
+                color: wireColor("retire"),
+              };
+            } else if (kind === "remove") {
+              const frac =
+                f < 0.58
+                  ? (f / 0.58) * 0.56
+                  : 0.56 - Math.sin(((f - 0.58) / 0.42) * Math.PI * 0.8) * 0.22;
+              const pt = pEl.getPointAtLength(len * Math.max(0, frac));
+              nextR[m] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f < 0.8 ? 1 : Math.max(0, (1 - f) / 0.2),
+                r: 4.2,
+                color: wireColor("remove"),
+              };
+            } else {
+              const pt = pEl.getPointAtLength(len * Math.min(0.55, ease * 0.6));
+              nextR[m] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f < 0.85 ? 0.9 : Math.max(0, (1 - f) * 6),
+                r: 3.8,
+                color: wireColor("review"),
+              };
+            }
+          }
+          setRightPkts(nextR);
+          if (f >= 0.6 && !reached) {
+            reached = true;
+            setPhaseReached(true);
           }
         }
-        setBranchPkts(next);
-        if (f >= 0.65 && !reached) {
-          reached = true;
-          setPhaseReached(true);
+      } else {
+        // Model Focus: Phase 1: all Skills -> Gate (pass reach gate, retire fade, block bounce back!). Phase 2: Gate -> active Model
+        if (dt <= T2) {
+          const f = Math.min(1, dt / T2);
+          const ease = 1 - Math.pow(1 - f, 2.1);
+          const nextL: Record<string, Pkt | null> = {};
+          for (const sk of skills) {
+            const cell = snapshot.matrix[sk]?.[activeModel];
+            const pEl = leftPathRefs.current[sk];
+            if (!cell || !pEl) continue;
+            const kind = verdictKind(cell.action);
+            const len = pEl.getTotalLength();
+            if (kind === "keep") {
+              const pt = pEl.getPointAtLength(len * ease);
+              nextL[sk] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f > 0.9 ? (1 - f) * 10 : 1,
+                r: 3.8,
+                color: wireColor("keep"),
+              };
+            } else if (kind === "retire") {
+              const pt = pEl.getPointAtLength(len * Math.min(0.65, ease * 0.72));
+              const fade = f < 0.55 ? 1 : Math.max(0, 1 - (f - 0.55) / 0.45);
+              nextL[sk] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: fade,
+                r: 3.6 + (1 - fade) * 2.8,
+                color: wireColor("retire"),
+              };
+            } else if (kind === "remove") {
+              const frac =
+                f < 0.56
+                  ? (f / 0.56) * 0.62
+                  : 0.62 - Math.sin(((f - 0.56) / 0.44) * Math.PI * 0.8) * 0.24;
+              const pt = pEl.getPointAtLength(len * Math.max(0, frac));
+              nextL[sk] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f < 0.8 ? 1 : Math.max(0, (1 - f) / 0.2),
+                r: 4,
+                color: wireColor("remove"),
+              };
+            } else {
+              const pt = pEl.getPointAtLength(len * Math.min(0.54, ease * 0.6));
+              nextL[sk] = {
+                x: pt.x,
+                y: pt.y,
+                opacity: f < 0.85 ? 0.9 : Math.max(0, (1 - f) * 6),
+                r: 3.6,
+                color: wireColor("review"),
+              };
+            }
+          }
+          setLeftPkts(nextL);
+          setRightPkts({});
+          if (f >= 0.6 && !reached) {
+            reached = true;
+            setPhaseReached(true);
+          }
+        } else {
+          setLeftPkts({});
+          if (!ticked) {
+            ticked = true;
+            setGateTick(true);
+            window.setTimeout(() => setGateTick(false), 380);
+          }
+          const f = Math.min(1, (dt - T2) / T1);
+          const p = rightPathRefs.current[activeModel];
+          if (p) {
+            const pt = p.getPointAtLength(p.getTotalLength() * f);
+            setRightPkts({
+              [activeModel]: {
+                x: pt.x,
+                y: pt.y,
+                opacity: f > 0.88 ? (1 - f) * 8 : 1,
+                r: 4.2,
+                color: "var(--sb-good)",
+              },
+            });
+          }
         }
       }
 
       if (dt < TOTAL) {
         raf = requestAnimationFrame(frame);
       } else {
-        setTopPkt(null);
-        setBranchPkts({});
+        setLeftPkts({});
+        setRightPkts({});
         setPhaseReached(true);
       }
     };
 
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [activeSkill, activeModel, perspective, pulseSeq, branchSpecs]);
+  }, [activeSkill, activeModel, perspective, pulseSeq, skills, models, activeRow, snapshot.matrix]);
 
   if (!skills.length || !models.length) return null;
 
@@ -359,550 +443,431 @@ export function SkillGateStage({
   const suiteControls = firstCell?.suite_controls ?? 0;
   const suiteRuns = firstCell?.runs ?? 1;
 
+  function clickSkill(sk: string) {
+    onSelectSkill(sk);
+    onPerspectiveChange("skill");
+    setPulseSeq((n) => n + 1);
+  }
+
+  function clickModel(m: string) {
+    onSelectModel(m);
+    onPerspectiveChange("model");
+    setPulseSeq((n) => n + 1);
+  }
+
   return (
     <section className="overflow-hidden rounded-2xl border border-border bg-surface sheet-frame">
-      {/* Clean Single Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 px-5 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {perspective === "skill"
-            ? skills.map((sk) => {
-                const on = sk === activeSkill;
+      {/* Bidirectional Magpie Showcase Stage — ZERO Top Control Bar, ZERO Switch! */}
+      <div
+        ref={stageRef}
+        className="porcelain-dots relative px-5 py-7 sm:px-8 sm:py-9"
+      >
+        {/* Dynamic Bezier Connectors & 60fps Traveling Packets (Desktop lg+) */}
+        <svg
+          className="pointer-events-none absolute inset-0 hidden h-full w-full overflow-visible lg:block"
+          aria-hidden="true"
+        >
+          {/* Left Curves: Skills -> Gate */}
+          {skills.map((sk) => {
+            const curve = geom.left[sk];
+            if (!curve) return null;
+            if (perspective === "skill") {
+              const isActive = sk === activeSkill;
+              return (
+                <g key={`lw-${sk}`}>
+                  <path
+                    ref={(el) => {
+                      leftPathRefs.current[sk] = el;
+                    }}
+                    d={curve.d}
+                    fill="none"
+                    stroke={isActive ? "var(--sb-ink)" : "var(--sb-border-strong)"}
+                    strokeWidth={isActive ? 2 : 1.15}
+                    opacity={isActive ? 0.85 : 0.45}
+                  />
+                  {isActive && (
+                    <path
+                      d={curve.d}
+                      fill="none"
+                      stroke="var(--sb-ink)"
+                      strokeWidth={2}
+                      className="wire-live"
+                      opacity={0.45}
+                    />
+                  )}
+                </g>
+              );
+            }
+
+            // Model Focus: color every skill wire by its verdict on activeModel!
+            const cell = snapshot.matrix[sk]?.[activeModel];
+            if (!cell) return null;
+            const kind = verdictKind(cell.action);
+            const col = wireColor(kind);
+            const cls =
+              kind === "keep"
+                ? "wire-live"
+                : kind === "retire"
+                  ? "wire-retire"
+                  : kind === "remove"
+                    ? "wire-blocked"
+                    : "wire-review";
+            return (
+              <g key={`lw-${sk}`}>
+                <path
+                  ref={(el) => {
+                    leftPathRefs.current[sk] = el;
+                  }}
+                  d={curve.d}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={kind === "keep" ? 1.85 : 1.5}
+                  opacity={0.28}
+                />
+                <path
+                  d={curve.d}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={kind === "keep" ? 1.85 : 1.5}
+                  className={cls}
+                  opacity={kind === "keep" ? 0.9 : 0.78}
+                />
+                {kind === "remove" && (
+                  <g transform={`translate(${curve.pillX}, ${curve.pillY})`}>
+                    <circle r="8" fill="var(--sb-surface)" stroke="var(--sb-bad)" strokeWidth="1.5" />
+                    <path
+                      d="M -2.6 -2.6 L 2.6 2.6 M 2.6 -2.6 L -2.6 2.6"
+                      stroke="var(--sb-bad)"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Right Curves: Gate -> Models */}
+          {models.map((m) => {
+            const curve = geom.right[m];
+            if (!curve) return null;
+            if (perspective === "model") {
+              const isActive = m === activeModel;
+              return (
+                <g key={`rw-${m}`}>
+                  <path
+                    ref={(el) => {
+                      rightPathRefs.current[m] = el;
+                    }}
+                    d={curve.d}
+                    fill="none"
+                    stroke={isActive ? "var(--sb-ink)" : "var(--sb-border-strong)"}
+                    strokeWidth={isActive ? 2.2 : 1.15}
+                    opacity={isActive ? 0.85 : 0.4}
+                  />
+                  {isActive && (
+                    <path
+                      d={curve.d}
+                      fill="none"
+                      stroke="var(--sb-good)"
+                      strokeWidth={2}
+                      className="wire-live"
+                      opacity={0.75}
+                    />
+                  )}
+                </g>
+              );
+            }
+
+            // Skill Focus: color every model wire by activeSkill's verdict on that model!
+            const cell = activeRow[m];
+            if (!cell) return null;
+            const kind = verdictKind(cell.action);
+            const col = wireColor(kind);
+            const cls =
+              kind === "keep"
+                ? "wire-live"
+                : kind === "retire"
+                  ? "wire-retire"
+                  : kind === "remove"
+                    ? "wire-blocked"
+                    : "wire-review";
+            return (
+              <g key={`rw-${m}`}>
+                <path
+                  ref={(el) => {
+                    rightPathRefs.current[m] = el;
+                  }}
+                  d={curve.d}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={kind === "keep" ? 1.9 : 1.5}
+                  opacity={0.28}
+                />
+                <path
+                  d={curve.d}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={kind === "keep" ? 1.9 : 1.5}
+                  className={cls}
+                  opacity={kind === "keep" ? 0.9 : 0.78}
+                />
+              </g>
+            );
+          })}
+
+          {/* Traveling Packets */}
+          {Object.entries(leftPkts).map(([key, p]) =>
+            p && p.opacity > 0.02 ? (
+              <g key={`lp-${key}`}>
+                <circle cx={p.x} cy={p.y} r={p.r + 3.5} fill={p.color} opacity={p.opacity * 0.22} />
+                <circle cx={p.x} cy={p.y} r={p.r} fill={p.color} opacity={p.opacity} />
+              </g>
+            ) : null,
+          )}
+          {Object.entries(rightPkts).map(([key, p]) =>
+            p && p.opacity > 0.02 ? (
+              <g key={`rp-${key}`}>
+                <circle cx={p.x} cy={p.y} r={p.r + 3.5} fill={p.color} opacity={p.opacity * 0.22} />
+                <circle cx={p.x} cy={p.y} r={p.r} fill={p.color} opacity={p.opacity} />
+              </g>
+            ) : null,
+          )}
+        </svg>
+
+        {/* Floating Verdict Pills on Right Curves (Skill Focus Only — Clean, Zero Crowding) */}
+        {perspective === "skill" &&
+          models.map((m) => {
+            const curve = geom.right[m];
+            const cell = activeRow[m];
+            if (!curve || !cell) return null;
+            const kind = verdictKind(cell.action);
+            const tone = actionTone(cell.action);
+            return (
+              <span
+                key={`rpill-${m}`}
+                style={{ left: curve.pillX, top: curve.pillY }}
+                className={`pointer-events-none absolute z-20 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider uppercase shadow-2xs lg:inline-flex ${tone.pill}`}
+              >
+                {kind === "remove" && <span>×</span>}
+                <span>{pillText(kind)}</span>
+              </span>
+            );
+          })}
+
+        {/* 3-Column Bidirectional Magpie Layout */}
+        <div className="relative z-10 grid grid-cols-1 items-center gap-6 lg:grid-cols-[268px_minmax(0,1fr)_280px] lg:gap-0">
+          {/* LEFT COLUMN: Skills */}
+          <div>
+            <div className="mb-2.5 flex items-center justify-between px-1 font-mono text-[10px] tracking-widest text-ink-subtle uppercase">
+              <span>{lang === "zh" ? "SKILLS · 点击聚焦" : "SKILLS · SELECT"}</span>
+              <span>{skills.length}</span>
+            </div>
+            <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-0.5">
+              {skills.map((sk) => {
+                const cellForModel = snapshot.matrix[sk]?.[activeModel];
+                const kindForModel = cellForModel ? verdictKind(cellForModel.action) : "keep";
+                const isSelectedSkill = perspective === "skill" && sk === activeSkill;
+                const isActivePair = sk === activeSkill;
+
                 return (
                   <button
                     key={sk}
-                    type="button"
-                    onClick={() => {
-                      onSelectSkill(sk);
-                      setPulseSeq((n) => n + 1);
+                    ref={(el) => {
+                      skillRefs.current[sk] = el;
                     }}
-                    className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 font-mono text-[11.5px] transition-colors ${
-                      on
-                        ? "bg-ink font-medium text-surface"
-                        : "text-ink-muted hover:bg-canvas hover:text-ink"
-                    }`}
-                  >
-                    {sk}
-                  </button>
-                );
-              })
-            : models.map((m) => {
-                const on = m === activeModel;
-                const meta = describeModel(m);
-                return (
-                  <button
-                    key={m}
                     type="button"
-                    onClick={() => {
-                      onSelectModel(m);
-                      setPulseSeq((n) => n + 1);
-                    }}
-                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 font-mono text-[11.5px] transition-colors ${
-                      on
-                        ? "bg-ink font-medium text-surface"
-                        : "text-ink-muted hover:bg-canvas hover:text-ink"
-                    }`}
+                    onClick={() => clickSkill(sk)}
+                    className={`group flex w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                      isSelectedSkill
+                        ? "border-ink bg-surface font-semibold text-ink shadow-xs ring-1 ring-ink/10"
+                        : perspective === "model" && isActivePair
+                          ? "border-border-strong bg-surface text-ink shadow-2xs"
+                          : "border-transparent bg-surface/75 text-ink-muted hover:border-border hover:bg-surface hover:text-ink"
+                    } ${perspective === "model" && phaseReached && kindForModel === "remove" ? "anim-hit" : ""}`}
                   >
-                    <span>{m}</span>
-                    {meta.tier && (
-                      <span className={`text-[9.5px] uppercase ${on ? "opacity-70" : "text-ink-subtle"}`}>
-                        {meta.tier}
+                    <span className="truncate font-mono text-[12px] text-ink">{sk}</span>
+
+                    {perspective === "model" && cellForModel ? (
+                      <span
+                        title={ppTooltip(lang)}
+                        className={`shrink-0 font-mono text-[11px] font-semibold ${
+                          kindForModel === "keep"
+                            ? "text-good"
+                            : kindForModel === "retire"
+                              ? "text-retire"
+                              : kindForModel === "remove"
+                                ? "text-bad"
+                                : "text-warn"
+                        }`}
+                      >
+                        {kindForModel === "retire"
+                          ? "RETIRE"
+                          : fmtPp(cellForModel.target_delta)}
                       </span>
+                    ) : (
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isSelectedSkill ? "bg-ink" : skillSummaryDot[sk]
+                        }`}
+                      />
                     )}
                   </button>
                 );
               })}
-        </div>
+            </div>
+          </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <div className="inline-flex items-center rounded-full border border-border bg-canvas p-0.5 font-mono text-[11px]">
-            <button
-              type="button"
-              onClick={() => {
-                onPerspectiveChange("skill");
-                setPulseSeq((n) => n + 1);
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
-                perspective === "skill"
-                  ? "bg-surface text-ink shadow-2xs"
-                  : "text-ink-muted hover:text-ink"
+          {/* CENTER STAGE: Iconic Obsidian Ablation Gate Hub */}
+          <div className="flex flex-col items-center justify-center py-2 lg:py-0">
+            <div
+              ref={gateRef}
+              className={`relative z-10 flex flex-col items-center rounded-2xl bg-ink px-6 py-4 text-center text-surface shadow-lg ${
+                gateTick ? "anim-tick" : ""
               }`}
             >
-              <Layers className="h-3 w-3" />
-              <span>Skill</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onPerspectiveChange("model");
-                setPulseSeq((n) => n + 1);
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
-                perspective === "model"
-                  ? "bg-surface text-ink shadow-2xs"
-                  : "text-ink-muted hover:text-ink"
-              }`}
-            >
-              <Cpu className="h-3 w-3" />
-              <span>Model</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setPulseSeq((n) => n + 1)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border bg-surface text-ink-muted hover:border-border-strong hover:text-ink"
-            title={lang === "zh" ? "重放链路动画" : "Replay flow"}
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Serene Full-Width 3-Tier Routing Stage */}
-      <div
-        ref={canvasRef}
-        className="porcelain-dots relative flex flex-col items-center px-6 py-10 sm:px-10 sm:py-12"
-      >
-        {/* Dynamic SVG Connectors & 60fps Traveling Packets */}
-        <svg
-          className="pointer-events-none absolute inset-0 hidden h-full w-full overflow-visible sm:block"
-          aria-hidden="true"
-        >
-          {geom.leg1 && (
-            <>
-              <path
-                ref={leg1Ref}
-                d={geom.leg1}
-                fill="none"
-                stroke="var(--sb-border-strong)"
-                strokeWidth="1.5"
-              />
-              <path
-                d={geom.leg1}
-                fill="none"
-                stroke="var(--sb-ink-subtle)"
-                strokeWidth="1.5"
-                className="wire-live"
-                opacity={0.4}
-              />
-            </>
-          )}
-
-          {branchSpecs.map((spec) => {
-            const br = geom.branches[spec.key];
-            if (!br) return null;
-            const col = wireColor(spec.kind);
-            const cls =
-              spec.kind === "keep"
-                ? "wire-live"
-                : spec.kind === "retire"
-                  ? "wire-retire"
-                  : spec.kind === "remove"
-                    ? "wire-blocked"
-                    : spec.kind === "review"
-                      ? "wire-review"
-                      : "wire-blocked";
-            return (
-              <g key={spec.key}>
-                <path
-                  ref={(el) => {
-                    branchRefs.current[spec.key] = el;
-                  }}
-                  d={br.d}
-                  fill="none"
-                  stroke={col}
-                  strokeWidth={spec.kind === "keep" ? 1.8 : 1.5}
-                  opacity={spec.kind === "empty" ? 0.3 : 0.25}
-                />
-                {spec.kind !== "empty" && (
-                  <path
-                    d={br.d}
-                    fill="none"
-                    stroke={col}
-                    strokeWidth={spec.kind === "keep" ? 1.8 : 1.5}
-                    className={cls}
-                    opacity={spec.kind === "keep" ? 0.88 : 0.7}
-                  />
-                )}
-              </g>
-            );
-          })}
-
-          {topPkt && (
-            <circle cx={topPkt.x} cy={topPkt.y} r={topPkt.r} fill={topPkt.color} opacity={topPkt.opacity} />
-          )}
-
-          {branchSpecs.map((spec) => {
-            const p = branchPkts[spec.key];
-            if (!p || p.opacity <= 0.02) return null;
-            return (
-              <g key={`bp-${spec.key}`}>
-                <circle cx={p.x} cy={p.y} r={p.r + 3.5} fill={p.color} opacity={p.opacity * 0.2} />
-                <circle cx={p.x} cy={p.y} r={p.r} fill={p.color} opacity={p.opacity} />
-              </g>
-            );
-          })}
-        </svg>
-
-        {/* Sub-pixel Centered Floating Branch Pills */}
-        {branchSpecs.map((spec) => {
-          const br = geom.branches[spec.key];
-          if (!br) return null;
-          const pillCls =
-            spec.kind === "empty"
-              ? "border-border bg-surface text-ink-subtle"
-              : actionTone(
-                  spec.kind === "keep"
-                    ? "keep"
-                    : spec.kind === "retire"
-                      ? "retire"
-                      : spec.kind === "remove"
-                        ? "remove"
-                        : "review",
-                ).pill;
-          return (
-            <span
-              key={`lbl-${spec.key}`}
-              style={{ left: br.labelX, top: br.labelY }}
-              className={`pointer-events-none absolute z-20 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider uppercase sm:inline-flex ${pillCls}`}
-            >
-              {spec.kind === "remove" && <span>×</span>}
-              <span>{branchPillLabel(spec.kind)}</span>
-            </span>
-          );
-        })}
-
-        {/* Tier 1: Single Clean Source Node */}
-        {perspective === "skill" ? (
-          <div
-            ref={sourceRef}
-            className="node-card relative z-10 flex w-full max-w-[360px] items-center justify-between gap-4 rounded-xl border border-border bg-surface px-5 py-3.5"
-          >
-            <div className="min-w-0">
-              <div className="font-mono text-[10px] tracking-wider text-ink-subtle uppercase">
-                SKILL · {trackMeta.shortEn}
+              <div className="text-[13px] font-semibold tracking-tight">Ablation Gate</div>
+              <div className="mt-0.5 font-mono text-[10px] opacity-70">
+                Baseline vs Skill · {suiteRuns}×
               </div>
-              <div className="mt-0.5 truncate text-[15px] font-semibold tracking-tight text-ink">
-                {activeSkill}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => selectedCell && onInspectSuite(selectedCell.run_id)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-[10.5px] text-ink-muted transition-colors hover:border-border-strong hover:text-ink"
-            >
-              <span>
-                {suiteTargets}+{suiteControls} {lang === "zh" ? "题" : "tasks"}
-              </span>
-              <ArrowUpRight className="h-3 w-3" />
-            </button>
-          </div>
-        ) : (
-          <div
-            ref={sourceRef}
-            className="node-card relative z-10 flex w-full max-w-[360px] items-center justify-between gap-4 rounded-xl border border-border bg-surface px-5 py-3.5"
-          >
-            <div className="min-w-0">
-              <div className="font-mono text-[10px] tracking-wider text-ink-subtle uppercase">
-                {activeModelMeta.badge}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[15px] font-semibold tracking-tight text-ink">
-                {activeModel}
-              </div>
-            </div>
-            <div className="shrink-0 text-right">
-              <div className="font-mono text-[9.5px] tracking-wider text-ink-subtle uppercase">
-                Avg Lift
-              </div>
-              <div
-                title={ppTooltip(lang)}
-                className={`font-mono text-sm font-semibold ${
-                  (modelBuckets.avgDelta ?? 0) > 0
-                    ? "text-good"
-                    : (modelBuckets.avgDelta ?? 0) < 0
-                      ? "text-bad"
-                      : "text-ink"
-                }`}
-              >
-                {fmtPp(modelBuckets.avgDelta)}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Calm Vertical Spacer */}
-        <div className="h-9" />
-
-        {/* Tier 2: Iconic Minimal Obsidian Gate Pill */}
-        <div
-          ref={gateRef}
-          className={`relative z-10 inline-flex items-center gap-2.5 rounded-full bg-ink px-5 py-2 text-xs font-medium text-surface shadow-sm ${
-            gateTick ? "anim-tick" : ""
-          }`}
-        >
-          <span className="font-semibold">Ablation Gate</span>
-          <span className="h-3 w-[1px] bg-surface/25" />
-          <span className="font-mono text-[10.5px] opacity-75">
-            Baseline vs Skill · {suiteRuns}×
-          </span>
-        </div>
-
-        {/* Generous Branching Wire Space */}
-        <div className="h-[76px] w-full" />
-
-        {/* Tier 3: Spacious Clean White Outcome Cards (2.5px Accent Line — Zero Heavy Header Fills) */}
-        {perspective === "skill" ? (
-          <div
-            className={`relative z-10 grid w-full max-w-[920px] gap-4 ${
-              models.length === 1
-                ? "max-w-[300px] grid-cols-1"
-                : models.length === 2
-                  ? "max-w-[620px] grid-cols-1 sm:grid-cols-2"
-                  : "grid-cols-1 sm:grid-cols-3"
-            }`}
-          >
-            {models.map((model) => {
-              const cell = activeRow[model];
-              if (!cell) return null;
-              const kind = verdictKind(cell.action);
-              const tone = actionTone(cell.action);
-              const meta = describeModel(model);
-              const isSelected = model === activeModel;
-              const basePct = Math.max(0, Math.min(100, (cell.baseline_rate ?? 0) * 100));
-              const enPct = Math.max(0, Math.min(100, (cell.enabled_rate ?? 0) * 100));
-
-              return (
+              {selectedCell && (
                 <button
-                  key={model}
-                  ref={(el) => {
-                    targetRefs.current[model] = el;
-                  }}
                   type="button"
-                  onClick={() => onSelectModel(model)}
-                  className={`node-card group relative flex flex-col overflow-hidden rounded-xl border bg-surface p-5 text-left transition-all ${
-                    isSelected
-                      ? "border-ink ring-1 ring-ink"
-                      : "border-border hover:border-border-strong"
-                  } ${phaseReached && kind === "remove" ? "anim-hit" : ""}`}
+                  onClick={() => onInspectSuite(selectedCell.run_id)}
+                  className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-surface/12 px-2.5 py-0.5 font-mono text-[10px] text-surface/90 transition-colors hover:bg-surface/22"
                 >
-                  {/* Surgical 2.5px Top Status Accent Hairline */}
-                  <span className={`absolute inset-x-0 top-0 h-[2.5px] ${tone.bar}`} />
-
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-[13px] font-semibold text-ink">
-                        {model}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-ink-subtle">
-                        {meta.tier ?? meta.provider}
-                      </div>
-                    </div>
-                    <ActionDot action={cell.action} lang={lang} />
-                  </div>
-
-                  <div
-                    title={ppTooltip(lang)}
-                    className={`mt-4 font-mono text-[24px] leading-none font-semibold tracking-tight ${
-                      (cell.target_delta ?? 0) > 0
-                        ? "text-good"
-                        : (cell.target_delta ?? 0) < 0
-                          ? "text-bad"
-                          : "text-ink"
-                    }`}
-                  >
-                    {fmtPp(cell.target_delta)}
-                  </div>
-
-                  <div className="mt-4 space-y-1.5">
-                    <div className="relative h-1 overflow-hidden rounded-full bg-surface-2">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${tone.bar}`}
-                        style={{ width: `${enPct}%` }}
-                      />
-                      <span
-                        className="absolute top-0 bottom-0 w-[2px] bg-ink"
-                        style={{ left: `calc(${basePct}% - 1px)` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between font-mono text-[10.5px] text-ink-subtle">
-                      <span>
-                        {Math.round(basePct)}% → {Math.round(enPct)}%
-                      </span>
-                      <span>
-                        {cell.total_reads > 0
-                          ? `${Math.round((100 * cell.verified_reads) / cell.total_reads)}% read`
-                          : ""}
-                      </span>
-                    </div>
-                  </div>
+                  <span>
+                    {suiteTargets}+{suiteControls} {lang === "zh" ? "题集" : "suite"}
+                  </span>
+                  <ArrowUpRight className="h-2.5 w-2.5" />
                 </button>
-              );
-            })}
-          </div>
-        ) : (
-          /* Model View: 3 Clean White Verdict Bucket Cards */
-          <div className="relative z-10 grid w-full max-w-[920px] grid-cols-1 gap-4 sm:grid-cols-3">
-            {/* Pass Bucket */}
-            <div
-              ref={(el) => {
-                targetRefs.current["bucket-pass"] = el;
-              }}
-              className="node-card relative flex flex-col overflow-hidden rounded-xl border border-border bg-surface p-4"
-            >
-              <span className="absolute inset-x-0 top-0 h-[2.5px] bg-good" />
-              <div className="mb-3 flex items-center justify-between font-mono text-[10.5px] font-semibold tracking-wider text-good uppercase">
-                <span>{lang === "zh" ? "推荐安装" : "INSTALL"}</span>
-                <span>{modelBuckets.pass.length}</span>
-              </div>
-              <div className="space-y-1">
-                {modelBuckets.pass.length === 0 ? (
-                  <div className="py-5 text-center font-mono text-[11px] text-ink-subtle">—</div>
-                ) : (
-                  modelBuckets.pass.map((item) => {
-                    const on = item.skill === activeSkill;
-                    return (
-                      <button
-                        key={item.skill}
-                        type="button"
-                        onClick={() => onSelectSkill(item.skill)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left font-mono text-[11.5px] transition-colors ${
-                          on
-                            ? "bg-canvas font-semibold text-ink ring-1 ring-ink"
-                            : "text-ink-muted hover:bg-canvas hover:text-ink"
-                        }`}
-                      >
-                        <span className="truncate text-ink">{item.skill}</span>
-                        <span className="shrink-0 font-semibold text-good">
-                          {fmtPp(item.cell.target_delta)}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
+              )}
             </div>
 
-            {/* Retire / Review Bucket */}
-            <div
-              ref={(el) => {
-                targetRefs.current["bucket-mid"] = el;
-              }}
-              className="node-card relative flex flex-col overflow-hidden rounded-xl border border-border bg-surface p-4"
+            <button
+              type="button"
+              onClick={() => setPulseSeq((n) => n + 1)}
+              className="mt-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+              title={lang === "zh" ? "重放粒子路由" : "Replay flow"}
             >
-              <span
-                className={`absolute inset-x-0 top-0 h-[2.5px] ${
-                  modelBuckets.midKind === "retire"
-                    ? "bg-retire"
-                    : modelBuckets.midKind === "review"
-                      ? "bg-warn"
-                      : "bg-border"
-                }`}
-              />
-              <div
-                className={`mb-3 flex items-center justify-between font-mono text-[10.5px] font-semibold tracking-wider uppercase ${
-                  modelBuckets.midKind === "retire"
-                    ? "text-retire"
-                    : modelBuckets.midKind === "review"
-                      ? "text-warn"
-                      : "text-ink-subtle"
-                }`}
-              >
-                <span>
-                  {modelBuckets.midKind === "retire"
-                    ? lang === "zh"
-                      ? "已内化 · 可退役"
-                      : "RETIRE"
-                    : modelBuckets.midKind === "review"
-                      ? lang === "zh"
-                        ? "待复核"
-                        : "REVIEW"
-                      : "RETIRE / REVIEW"}
-                </span>
-                <span>{modelBuckets.mid.length}</span>
-              </div>
-              <div className="space-y-1">
-                {modelBuckets.mid.length === 0 ? (
-                  <div className="py-5 text-center font-mono text-[11px] text-ink-subtle">—</div>
-                ) : (
-                  modelBuckets.mid.map((item) => {
-                    const on = item.skill === activeSkill;
-                    return (
-                      <button
-                        key={item.skill}
-                        type="button"
-                        onClick={() => onSelectSkill(item.skill)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left font-mono text-[11.5px] transition-colors ${
-                          on
-                            ? "bg-canvas font-semibold text-ink ring-1 ring-ink"
-                            : "text-ink-muted hover:bg-canvas hover:text-ink"
-                        }`}
-                      >
-                        <span className="truncate text-ink">{item.skill}</span>
+              <RotateCw className="h-3 w-3" />
+              <span>{lang === "zh" ? "重放" : "Replay"}</span>
+            </button>
+          </div>
+
+          {/* RIGHT COLUMN: Models */}
+          <div>
+            <div className="mb-2.5 flex items-center justify-between px-1 font-mono text-[10px] tracking-widest text-ink-subtle uppercase">
+              <span>{lang === "zh" ? "MODELS · 点击反查" : "MODELS · REVERSE"}</span>
+              <span>{models.length}</span>
+            </div>
+            <div className="space-y-2.5">
+              {models.map((m) => {
+                const cell = activeRow[m];
+                const meta = describeModel(m);
+                const mStat = modelStats[m];
+                const kind = cell ? verdictKind(cell.action) : "keep";
+                const tone = cell ? actionTone(cell.action) : actionTone("keep");
+                const isFocusedModel = perspective === "model" && m === activeModel;
+                const isSelectedPair = perspective === "skill" && m === activeModel;
+                const basePct = Math.max(0, Math.min(100, (cell?.baseline_rate ?? 0) * 100));
+                const enPct = Math.max(0, Math.min(100, (cell?.enabled_rate ?? 0) * 100));
+
+                return (
+                  <button
+                    key={m}
+                    ref={(el) => {
+                      modelRefs.current[m] = el;
+                    }}
+                    type="button"
+                    onClick={() => clickModel(m)}
+                    className={`node-card group relative flex w-full flex-col overflow-hidden rounded-xl border bg-surface px-4 py-3 text-left transition-all ${
+                      isFocusedModel
+                        ? "border-ink ring-1 ring-ink"
+                        : isSelectedPair
+                          ? "border-border-strong ring-1 ring-ink/15"
+                          : perspective === "model"
+                            ? "border-border opacity-60 hover:opacity-100"
+                            : "border-border hover:border-border-strong"
+                    } ${perspective === "skill" && phaseReached && kind === "remove" ? "anim-hit" : ""}`}
+                  >
+                    {/* Crisp 3px Left Status Accent */}
+                    <span
+                      className={`absolute inset-y-0 left-0 w-[3px] ${
+                        perspective === "model"
+                          ? isFocusedModel
+                            ? "bg-ink"
+                            : "bg-border"
+                          : tone.bar
+                      }`}
+                    />
+
+                    <div className="flex items-baseline justify-between gap-2 pl-1">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[12.5px] font-semibold text-ink">
+                          {m}
+                        </div>
+                        <div className="font-mono text-[9.5px] text-ink-subtle">
+                          {meta.tier ?? meta.provider}
+                        </div>
+                      </div>
+
+                      {perspective === "skill" && cell ? (
                         <span
-                          className={`shrink-0 font-semibold ${
-                            item.kind === "retire" ? "text-retire" : "text-warn"
+                          title={ppTooltip(lang)}
+                          className={`shrink-0 font-mono text-[15px] font-bold tracking-tight ${
+                            (cell.target_delta ?? 0) > 0
+                              ? "text-good"
+                              : (cell.target_delta ?? 0) < 0
+                                ? "text-bad"
+                                : "text-ink"
                           }`}
                         >
-                          {item.kind === "retire" ? "RETIRE" : fmtPp(item.cell.target_delta)}
+                          {fmtPp(cell.target_delta)}
                         </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+                      ) : (
+                        <span
+                          title={ppTooltip(lang)}
+                          className={`shrink-0 font-mono text-[14px] font-bold tracking-tight ${
+                            (mStat?.avgDelta ?? 0) > 0
+                              ? "text-good"
+                              : (mStat?.avgDelta ?? 0) < 0
+                                ? "text-bad"
+                                : "text-ink"
+                          }`}
+                        >
+                          {fmtPp(mStat?.avgDelta)}
+                        </span>
+                      )}
+                    </div>
 
-            {/* Block Bucket */}
-            <div
-              ref={(el) => {
-                targetRefs.current["bucket-block"] = el;
-              }}
-              className={`node-card relative flex flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 ${
-                phaseReached && modelBuckets.block.length > 0 ? "anim-hit" : ""
-              }`}
-            >
-              <span
-                className={`absolute inset-x-0 top-0 h-[2.5px] ${
-                  modelBuckets.block.length > 0 ? "bg-bad" : "bg-border"
-                }`}
-              />
-              <div
-                className={`mb-3 flex items-center justify-between font-mono text-[10.5px] font-semibold tracking-wider uppercase ${
-                  modelBuckets.block.length > 0 ? "text-bad" : "text-ink-subtle"
-                }`}
-              >
-                <span>{lang === "zh" ? "退化拦截" : "BLOCKED"}</span>
-                <span>{modelBuckets.block.length}</span>
-              </div>
-              <div className="space-y-1">
-                {modelBuckets.block.length === 0 ? (
-                  <div className="py-5 text-center font-mono text-[11px] text-ink-subtle">—</div>
-                ) : (
-                  modelBuckets.block.map((item) => {
-                    const on = item.skill === activeSkill;
-                    return (
-                      <button
-                        key={item.skill}
-                        type="button"
-                        onClick={() => onSelectSkill(item.skill)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left font-mono text-[11.5px] transition-colors ${
-                          on
-                            ? "bg-canvas font-semibold text-ink ring-1 ring-ink"
-                            : "text-ink-muted hover:bg-canvas hover:text-ink"
-                        }`}
-                      >
-                        <span className="truncate text-ink">{item.skill}</span>
-                        <span className="shrink-0 font-semibold text-bad">
-                          {fmtPp(item.cell.target_delta)}
+                    {perspective === "skill" && cell ? (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 pl-1 font-mono text-[10px] text-ink-subtle">
+                        <span>
+                          {Math.round(basePct)}% → {Math.round(enPct)}%
                         </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
+                        <ActionDot action={cell.action} lang={lang} />
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex items-center gap-2.5 pl-1 font-mono text-[10px] text-ink-subtle">
+                        <span className="text-good">{mStat?.pass ?? 0} pass</span>
+                        {(mStat?.retire ?? 0) > 0 && (
+                          <span className="text-retire">{mStat.retire} retire</span>
+                        )}
+                        {(mStat?.block ?? 0) > 0 && (
+                          <span className="text-bad">{mStat.block} block</span>
+                        )}
+                        {(mStat?.review ?? 0) > 0 && (
+                          <span className="text-warn">{mStat.review} review</span>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Minimal Horizontal Evidence Strip (Zero Form Boxes!) */}
@@ -920,6 +885,11 @@ export function SkillGateStage({
               {selectedCell.tokens_delta != null && (
                 <span className="font-mono text-ink-subtle">
                   · {fmtDeltaNum(selectedCell.tokens_delta, "tok")}
+                </span>
+              )}
+              {selectedCell.total_reads > 0 && (
+                <span className="font-mono text-ink-subtle">
+                  · {selectedCell.verified_reads}/{selectedCell.total_reads} read
                 </span>
               )}
             </div>
