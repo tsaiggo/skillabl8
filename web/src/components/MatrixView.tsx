@@ -1,6 +1,6 @@
 import { Plus, Search } from "lucide-react";
 import type { Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
-import { TRACK_META, fmtPp, t } from "../i18n";
+import { TRACK_META, fmtPp, ppTooltip, t } from "../i18n";
 import { describeModel } from "../modelMeta";
 import { ActionDot, TrackBadge, actionTone } from "./Badges";
 import { type GatePerspective, SkillGateStage } from "./SkillGateStage";
@@ -122,8 +122,8 @@ export function MatrixView({
             </h2>
             <p className="mt-0.5 text-xs text-ink-muted">
               {lang === "zh"
-                ? "点击任意单元格联动上方 Gate 与证据条；点击模型列头切换 Model 视角。"
-                : "Select any cell to sync the Gate stage above, or click a model column for Model view."}
+                ? "点击任意单元格联动上方 Gate 与证据条；pp 为通过率绝对差值（百分点）。"
+                : "Select any cell to sync the Gate stage above; pp = percentage points (absolute pass-rate lift)."}
             </p>
           </div>
 
@@ -195,6 +195,7 @@ export function MatrixView({
                 >
                   <span>{meta.shortEn}</span>
                   <span
+                    title={ppTooltip(lang)}
                     className={
                       (track.avg_delta ?? 0) > 0
                         ? "text-good"
@@ -349,6 +350,7 @@ export function MatrixView({
                           >
                             <div className="flex items-baseline justify-between gap-2">
                               <span
+                                title={ppTooltip(lang)}
                                 className={`font-mono text-[15px] font-semibold tracking-tight ${
                                   (cell.target_delta ?? 0) > 0
                                     ? "text-good"

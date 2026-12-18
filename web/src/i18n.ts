@@ -353,6 +353,12 @@ export function fmtPp(value: number | null | undefined): string {
   return `${sign}${(value * 100).toFixed(1)} pp`;
 }
 
+export function ppTooltip(lang: Language): string {
+  return lang === "zh"
+    ? "pp = 百分点（Percentage Points），即启用 Skill 与 Baseline 通过率的绝对差值"
+    : "pp = Percentage Points (Enabled pass rate minus Baseline pass rate)";
+}
+
 export function fmtDeltaNum(value: number | null | undefined, unit: string): string {
   if (value == null) return "—";
   const sign = value > 0 ? "+" : "";

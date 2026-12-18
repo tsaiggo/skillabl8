@@ -8,7 +8,7 @@ import {
   Scale,
 } from "lucide-react";
 import type { DecisionAction, Language, MatrixCell, TrackId, WorkbenchSnapshot } from "../types";
-import { TRACK_META, fmtDeltaNum, fmtPct, fmtPp, t } from "../i18n";
+import { TRACK_META, fmtDeltaNum, fmtPct, fmtPp, ppTooltip, t } from "../i18n";
 import { describeModel } from "../modelMeta";
 import { ActionBadge, ActionDot, actionTone } from "./Badges";
 
@@ -615,6 +615,7 @@ export function SkillGateStage({
                 Avg Lift
               </div>
               <div
+                title={ppTooltip(lang)}
                 className={`font-mono text-sm font-semibold ${
                   (modelBuckets.avgDelta ?? 0) > 0
                     ? "text-good"
@@ -700,6 +701,7 @@ export function SkillGateStage({
                   </div>
 
                   <div
+                    title={ppTooltip(lang)}
                     className={`mt-4 font-mono text-[24px] leading-none font-semibold tracking-tight ${
                       (cell.target_delta ?? 0) > 0
                         ? "text-good"
