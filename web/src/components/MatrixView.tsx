@@ -14,21 +14,18 @@ function matchesAction(action: string, filter: ActionFilter): boolean {
   return action === "review" || action === "skip";
 }
 
-function shortRisk(risk: string, lang: Language): string {
-  if (lang === "en") {
-    return risk === "very_slow" ? "Very slow" : risk[0].toUpperCase() + risk.slice(1);
-  }
+function shortRisk(risk: string, _lang: Language): string {
   switch (risk) {
     case "fast":
-      return "快内化";
+      return "Fast";
     case "medium":
-      return "中内化";
+      return "Medium";
     case "slow":
-      return "慢内化";
+      return "Slow";
     case "very_slow":
-      return "极慢内化";
+      return "Very slow";
     default:
-      return "分化";
+      return "Mixed";
   }
 }
 
@@ -97,15 +94,10 @@ export function MatrixView({
 
   const verdictPills: Array<{ id: ActionFilter; label: string; count: number; dot?: string }> = [
     { id: "all", label: lang === "zh" ? "全部" : "ALL", count: totalCells },
-    { id: "keep", label: lang === "zh" ? "放行" : "PASS", count: kpis.keep_cells, dot: "bg-good" },
-    {
-      id: "retire",
-      label: lang === "zh" ? "已内化" : "RETIRE",
-      count: kpis.retire_cells,
-      dot: "bg-retire",
-    },
-    { id: "remove", label: lang === "zh" ? "拦截" : "BLOCK", count: kpis.remove_cells, dot: "bg-bad" },
-    { id: "review", label: lang === "zh" ? "待评" : "REVIEW", count: kpis.review_cells, dot: "bg-warn" },
+    { id: "keep", label: "PASS", count: kpis.keep_cells, dot: "bg-good" },
+    { id: "retire", label: "RETIRE", count: kpis.retire_cells, dot: "bg-retire" },
+    { id: "remove", label: "BLOCK", count: kpis.remove_cells, dot: "bg-bad" },
+    { id: "review", label: "REVIEW", count: kpis.review_cells, dot: "bg-warn" },
   ];
 
   return (
@@ -129,7 +121,7 @@ export function MatrixView({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-ink-subtle">
-                {lang === "zh" ? "SIX TRACKS · 六大评测赛道平均增益" : "SIX EVALUATION TRACKS"}
+                {lang === "zh" ? "SIX TRACKS · 各 Track 平均 Lift" : "SIX EVALUATION TRACKS"}
               </div>
               {filterTrack !== "all" && (
                 <button
@@ -226,7 +218,7 @@ export function MatrixView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-ink-subtle">
               {lang === "zh"
-                ? "DECISION MATRIX · 点击任意格同步上方链路与右侧详情"
+                ? "DECISION MATRIX · 点击任意格同步上方 Gate 与右侧详情"
                 : "DECISION MATRIX · CLICK ANY CELL TO INSPECT ROUTE"}
             </div>
 

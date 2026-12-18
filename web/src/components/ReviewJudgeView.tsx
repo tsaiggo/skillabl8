@@ -259,7 +259,7 @@ export function ReviewJudgeView({
             <div className="rounded-2xl border border-border bg-canvas p-8 text-center">
               <p className="text-xs text-ink-muted">
                 {lang === "zh"
-                  ? "模型名称与启用/基线身份已随机打乱隐藏，支持键盘快捷键快速盲评。"
+                  ? "模型名称与 Baseline / Enabled 身份已随机打乱隐藏，支持键盘快捷键快速 Blind Review。"
                   : "Model names and skill arms are hidden and shuffled for unbiased A/B blind grading."}
               </p>
               <button
@@ -583,7 +583,7 @@ export function ReviewJudgeView({
             <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="font-mono text-base font-bold text-ink">
-                  {judgePreview.calls_needed} {lang === "zh" ? "次裁判请求" : "judge requests"}
+                  {judgePreview.calls_needed} {lang === "zh" ? "次 Judge 请求" : "judge requests"}
                 </div>
                 <span className="font-mono text-xs text-ink-muted">
                   {judgePreview.pairs} pairs × 2 order-swapped rounds
@@ -638,7 +638,7 @@ export function ReviewJudgeView({
               {judgeJob.state === "complete" && (
                 <p className="text-good">
                   {lang === "zh"
-                    ? "裁判结果已写入运行目录 judge.json 并自动更新矩阵。"
+                    ? "Judge 结果已写入运行目录 judge.json 并自动更新矩阵。"
                     : "Saved judge.json into the run directory and refreshed the matrix."}
                 </p>
               )}

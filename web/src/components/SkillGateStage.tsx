@@ -49,16 +49,7 @@ function wireColor(kind: "keep" | "retire" | "remove" | "review"): string {
   }
 }
 
-function branchPillLabel(kind: "keep" | "retire" | "remove" | "review", lang: Language): string {
-  if (lang === "zh") {
-    return kind === "keep"
-      ? "YES · 放行"
-      : kind === "retire"
-        ? "已内化"
-        : kind === "remove"
-          ? "NO · 拦截"
-          : "待复核";
-  }
+function branchPillLabel(kind: "keep" | "retire" | "remove" | "review", _lang: Language): string {
   return kind === "keep"
     ? "YES · PASS"
     : kind === "retire"
@@ -73,10 +64,10 @@ function cardRoleLabel(kind: "keep" | "retire" | "remove" | "review", lang: Lang
     return kind === "keep"
       ? "ROUTED · 放行加载"
       : kind === "retire"
-        ? "INTERNALIZED · 建议退役"
+        ? "INTERNALIZED · 可退役"
         : kind === "remove"
-          ? "BLOCKED · 触发退化"
-          : "APPROVAL · 等待盲评";
+          ? "BLOCKED · REGRESSION"
+          : "REVIEW · 待盲评";
   }
   return kind === "keep"
     ? "ROUTED · PASS"
@@ -562,7 +553,7 @@ export function SkillGateStage({
             <div className="flex items-center justify-between gap-3 px-3.5 py-3">
               <div>
                 <div className="text-[13px] font-semibold text-ink">
-                  {lang === "zh" ? "基线 vs 启用 隔离对照" : "Baseline vs Enabled Trials"}
+                  {lang === "zh" ? "Baseline vs Skill 隔离对照" : "Baseline vs Enabled Trials"}
                 </div>
                 <div className="mt-0.5 font-mono text-[10.5px] text-ink-subtle">
                   {totalTasks} TASKS · {models.length} MODELS · READ VERIFY
@@ -610,7 +601,7 @@ export function SkillGateStage({
             </span>
             <span>
               {lang === "zh"
-                ? "启用 Skill 显著优于基线且无对照退化？"
+                ? "启用 Skill 显著优于 Baseline 且无 Regression？"
                 : "Skill beats baseline without regressions?"}
             </span>
           </div>
@@ -721,20 +712,20 @@ export function SkillGateStage({
           <div className="mt-6 flex flex-wrap items-center justify-center gap-4 font-mono text-[10.5px] text-ink-subtle">
             <span className="inline-flex items-center gap-1.5">
               <i className="h-2 w-2 rounded-full bg-good" />
-              {summaryCounts.pass} {lang === "zh" ? "放行" : "routed"}
+              {summaryCounts.pass} PASS
             </span>
             <span className="inline-flex items-center gap-1.5">
               <i className="h-2 w-2 rounded-full bg-retire" />
-              {summaryCounts.retire} {lang === "zh" ? "已内化退役" : "retired"}
+              {summaryCounts.retire} RETIRE
             </span>
             <span className="inline-flex items-center gap-1.5">
               <i className="h-2 w-2 rounded-full bg-bad" />
-              {summaryCounts.block} {lang === "zh" ? "退化拦截" : "blocked"}
+              {summaryCounts.block} BLOCK
             </span>
             {summaryCounts.review > 0 && (
               <span className="inline-flex items-center gap-1.5">
                 <i className="h-2 w-2 rounded-full bg-warn" />
-                {summaryCounts.review} {lang === "zh" ? "待复核" : "review"}
+                {summaryCounts.review} REVIEW
               </span>
             )}
           </div>
@@ -745,7 +736,7 @@ export function SkillGateStage({
       <aside className="flex flex-col border-t border-border bg-surface lg:border-t-0 lg:border-l">
         <div className="border-b border-border px-5 py-3.5">
           <div className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-subtle">
-            {lang === "zh" ? "SELECTED ROUTE · 选中链路详情" : "SELECTED ROUTE"}
+            SELECTED ROUTE
           </div>
           {selectedCell && (
             <div className="mt-2 flex items-start justify-between gap-2">
@@ -765,7 +756,7 @@ export function SkillGateStage({
             {/* Reason Block */}
             <div className="space-y-1">
               <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-                {lang === "zh" ? "判定依据" : "DECISION REASON"}
+                {lang === "zh" ? "VERDICT 依据" : "DECISION REASON"}
               </div>
               <div className="rounded-lg border border-border bg-canvas px-3 py-2.5 leading-relaxed text-ink-muted">
                 {selectedCell.reason}
@@ -776,7 +767,7 @@ export function SkillGateStage({
             <div className="space-y-2.5">
               <div>
                 <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-                  {lang === "zh" ? "基线 → 启用通过率" : "BASELINE → ENABLED"}
+                  BASELINE → SKILL
                 </div>
                 <div className="mt-1 flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs">
                   <span className="text-ink-muted">
@@ -800,7 +791,7 @@ export function SkillGateStage({
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-                    {lang === "zh" ? "证据来源" : "EVIDENCE"}
+                    EVIDENCE
                   </div>
                   <div className="mt-1 truncate rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
                     {EVIDENCE_LABEL[selectedCell.evidence_basis]?.[lang] ??
@@ -809,7 +800,7 @@ export function SkillGateStage({
                 </div>
                 <div>
                   <div className="font-mono text-[10px] uppercase tracking-wider text-ink-subtle">
-                    {lang === "zh" ? "读取校验" : "READS"}
+                    SKILL READ
                   </div>
                   <div className="mt-1 rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11px] text-ink">
                     {selectedCell.verified_reads}/{selectedCell.total_reads} verified
@@ -840,19 +831,19 @@ export function SkillGateStage({
             {/* Crewline Iconic Mini Vertical Histogram Card ("TASK OUTCOMES") */}
             <div className="rounded-xl border border-border bg-canvas/70 p-3.5">
               <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-subtle">
-                {lang === "zh" ? "TASK OUTCOMES · 逐题胜负" : "TASK OUTCOMES"}
+                TASK OUTCOMES
               </div>
               <div className="mt-2 grid grid-cols-3 gap-2">
                 <div>
-                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "净胜" : "Wins"}</div>
+                  <div className="font-mono text-[10px] text-ink-subtle">Wins</div>
                   <div className="font-mono text-lg font-bold text-ink">{selectedCell.task_wins}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "持平" : "Ties"}</div>
+                  <div className="font-mono text-[10px] text-ink-subtle">Ties</div>
                   <div className="font-mono text-lg font-bold text-ink">{selectedCell.ties}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-ink-subtle">{lang === "zh" ? "退化" : "Losses"}</div>
+                  <div className="font-mono text-[10px] text-ink-subtle">Losses</div>
                   <div
                     className={`font-mono text-lg font-bold ${
                       selectedCell.task_losses > 0 ? "text-bad" : "text-ink"

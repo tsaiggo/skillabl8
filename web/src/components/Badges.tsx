@@ -10,15 +10,15 @@ import type { DecisionAction, Language, TrackId } from "../types";
 import { ACTION_LABEL, TRACK_META } from "../i18n";
 
 const COMPACT_ACTION: Record<DecisionAction, { zh: string; en: string }> = {
-  keep: { zh: "放行", en: "PASS" },
-  install: { zh: "安装", en: "PASS" },
-  retire: { zh: "退役", en: "RETIRE" },
-  remove: { zh: "拦截", en: "BLOCK" },
-  review: { zh: "待评", en: "REVIEW" },
-  skip: { zh: "跳过", en: "SKIP" },
-  ship_v2: { zh: "发布 v2", en: "SHIP V2" },
-  keep_v1: { zh: "保留 v1", en: "KEEP V1" },
-  retire_both: { zh: "均可退役", en: "RETIRE" },
+  keep: { zh: "PASS", en: "PASS" },
+  install: { zh: "PASS", en: "PASS" },
+  retire: { zh: "RETIRE", en: "RETIRE" },
+  remove: { zh: "BLOCK", en: "BLOCK" },
+  review: { zh: "REVIEW", en: "REVIEW" },
+  skip: { zh: "SKIP", en: "SKIP" },
+  ship_v2: { zh: "SHIP V2", en: "SHIP V2" },
+  keep_v1: { zh: "KEEP V1", en: "KEEP V1" },
+  retire_both: { zh: "RETIRE", en: "RETIRE" },
 };
 
 export function actionTone(action: DecisionAction): {

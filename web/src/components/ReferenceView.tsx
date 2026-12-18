@@ -23,7 +23,7 @@ export function ReferenceView({
             </h2>
             <p className="mt-0.5 text-[11px] text-ink-subtle">{t(lang, "envSub")}</p>
           </div>
-          <div className="panel-sheen overflow-hidden rounded-xl border border-border bg-surface">
+          <div className="overflow-hidden rounded-xl border border-border bg-surface">
             <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-5 sm:divide-y-0">
               {(
                 [
@@ -78,14 +78,14 @@ export function ReferenceView({
         <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           {t(lang, "tracksRefHeading")}
         </h2>
-        <div className="panel-sheen overflow-x-auto rounded-xl border border-border bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-border bg-surface">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="border-b border-border bg-elevated/60 font-mono text-[10.5px] uppercase tracking-wider text-ink-subtle">
               <tr>
                 <th className="px-4 py-2.5">Track</th>
                 <th className="px-3 py-2.5">{lang === "zh" ? "评测重点" : "What it measures"}</th>
-                <th className="px-3 py-2.5">{lang === "zh" ? "内化速度" : "Internalization"}</th>
-                <th className="px-4 py-2.5">{lang === "zh" ? "推荐判分层" : "Graders"}</th>
+                <th className="px-3 py-2.5">Internalization</th>
+                <th className="px-4 py-2.5">Graders</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -117,7 +117,7 @@ export function ReferenceView({
         <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           {t(lang, "packsRefHeading")}
         </h2>
-        <div className="panel-sheen overflow-x-auto rounded-xl border border-border bg-surface">
+        <div className="overflow-x-auto rounded-xl border border-border bg-surface">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="border-b border-border bg-elevated/60 font-mono text-[10.5px] uppercase tracking-wider text-ink-subtle">
               <tr>

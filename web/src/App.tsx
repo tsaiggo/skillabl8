@@ -203,34 +203,34 @@ export function App({ boot }: { boot: BootPayload }) {
     }>;
   }> = [
     {
-      heading: lang === "zh" ? "OBSERVE · 观测" : "OBSERVE",
+      heading: "OBSERVE",
       icon: Activity,
       items: [
-        { id: "matrix", code: "GATE FLOW", zh: "消融链路" },
-        { id: "runs", code: "RUNS", zh: "运行记录", badge: snapshot.kpis.total_runs },
+        { id: "matrix", code: "GATE FLOW", zh: "Ablation Gate" },
+        { id: "runs", code: "RUNS", zh: "Runs 记录", badge: snapshot.kpis.total_runs },
         {
           id: "compare",
           code: "COMPARE",
-          zh: "版本对比",
+          zh: "Compare v1→v2",
           badge: snapshot.compare_candidates.length || undefined,
         },
       ],
     },
     {
-      heading: lang === "zh" ? "EVALUATE · 评测" : "EVALUATE",
+      heading: "EVALUATE",
       icon: FlaskConical,
       items: [
         {
           id: "check",
           code: "CHECK STUDIO",
-          zh: "发起评测",
+          zh: "发起 Eval",
           locked: boot.live && !authorized,
           hidden: !boot.live,
         },
         {
           id: "review",
           code: "BLIND REVIEW",
-          zh: "盲评裁判",
+          zh: "Blind Review",
           badge: snapshot.kpis.pending_blind_runs || undefined,
           locked: boot.live && !authorized,
           hidden: !boot.live,
@@ -238,36 +238,36 @@ export function App({ boot }: { boot: BootPayload }) {
       ],
     },
     {
-      heading: lang === "zh" ? "CONTROL · 基准" : "CONTROL",
+      heading: "CONTROL",
       icon: Shield,
-      items: [{ id: "reference", code: "TRACKS & ENV", zh: "赛道环境" }],
+      items: [{ id: "reference", code: "TRACKS & ENV", zh: "Tracks & Env" }],
     },
   ];
 
   const headerMeta: Record<NavTab, { crumb: string; title: string }> = {
     matrix: {
-      crumb: lang === "zh" ? "OBSERVE / ABLATION GATE" : "OBSERVE / ABLATION GATE",
+      crumb: "OBSERVE / ABLATION GATE",
       title: activeSkill || "SkillAbl8 Observatory",
     },
     check: {
       crumb: "EVALUATE / CHECK STUDIO",
-      title: lang === "zh" ? "发起配对消融评测" : "New Paired Evaluation",
+      title: lang === "zh" ? "发起 Paired Eval" : "New Paired Evaluation",
     },
     runs: {
       crumb: "OBSERVE / EXPERIMENT LEDGER",
-      title: lang === "zh" ? "已核验运行记录" : "Verified Experiment Runs",
+      title: lang === "zh" ? "已核验 Runs 记录" : "Verified Experiment Runs",
     },
     compare: {
       crumb: "OBSERVE / ITERATION DIFF",
-      title: lang === "zh" ? "Skill 版本迭代对比" : "Skill Version Comparison",
+      title: lang === "zh" ? "Skill 版本对比（v1 → v2）" : "Skill Version Comparison",
     },
     review: {
       crumb: "EVALUATE / BLIND GRADING",
-      title: lang === "zh" ? "人工盲评与双向裁判" : "Blind Review & LLM Judge",
+      title: "Blind Review & LLM Judge",
     },
     reference: {
       crumb: "CONTROL / TAXONOMY & RUNTIME",
-      title: lang === "zh" ? "六大评测赛道与本机环境" : "Tracks, Packs & Machine",
+      title: lang === "zh" ? "Tracks、Packs 与本机 Runtime" : "Tracks, Packs & Machine",
     },
   };
 
@@ -483,7 +483,7 @@ export function App({ boot }: { boot: BootPayload }) {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 font-mono text-[11px] font-semibold tracking-wide text-surface uppercase hover:opacity-88"
                 >
                   <FlaskConical className="h-3.5 w-3.5" />
-                  <span>{lang === "zh" ? "发起评测" : "RUN CHECK"}</span>
+                  <span>{lang === "zh" ? "发起 Eval" : "RUN CHECK"}</span>
                 </button>
               ) : boot.live && boot.lan && !authorized ? (
                 <button

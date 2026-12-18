@@ -76,7 +76,7 @@ export function CompareView({
 
   return (
     <div className="space-y-4">
-      <div className="panel-sheen flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
         <label className="flex flex-1 flex-wrap items-center gap-2.5 text-xs text-ink-muted">
           <span className="font-medium">{lang === "zh" ? "版本对" : "Pair"}</span>
           <select
@@ -112,7 +112,7 @@ export function CompareView({
       )}
 
       {!loading && report && (
-        <div className="panel-sheen overflow-hidden rounded-xl border border-border bg-surface">
+        <div className="overflow-hidden rounded-xl border border-border bg-surface">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink">
               <span>{report.v1_skill}</span>
